@@ -8,8 +8,21 @@
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const LS_KEY_REPORTED = 'cameraai_reported';
-const ALERT_COOLDOWN_MS = 120_000; // 2 minutes per camera
+const LS_KEY_REPORTED    = 'cameraai_reported';
+const LS_KEY_PHOTO_HASHES = 'cameraai_photo_hashes'; // SHA-256 set to detect duplicate reports
+const ALERT_COOLDOWN_MS  = 120_000;  // 2 minutes per camera
+const POLICE_TTL_MS      = 5  * 60 * 60 * 1000; // 5 hours
+const MOBILE_CAM_TTL_MS  = 24 * 60 * 60 * 1000; // 24 hours
+
+/**
+ * Optional external camera feed URL.
+ * Set to a real URL to enable merging with a public/community database.
+ * The feed must return a JSON array of camera objects with the same schema
+ * plus optional `source` (string) and `verifiedAt` (ISO date string) fields.
+ * Leave empty to disable.
+ * Example: 'https://example.com/cameras-il.json'
+ */
+const EXTERNAL_FEED_URL = '';
 
 /** Voice presets with Hebrew phrases. {dist} replaced at runtime. */
 const VOICE_PRESETS = {
@@ -305,21 +318,98 @@ function updateNextCameraDisplay() {
 }
 
 
-// ─── Camera Loading ───────────────────────────────────────────────────────────
+// ─── Camera Loading & External Feed ──────────────────────────────────────────
 
+/**
+ * Load cameras from three sources and merge them onto the map:
+ *   1. cameras.json  (local seed, always loaded)
+ *   2. EXTERNAL_FEED_URL  (optional community/public feed, network only)
+ *   3. localStorage  (user-reported + police + mobile-cam markers)
+ *
+ * External feed objects may carry extra fields:
+ *   source     {string}  e.g. "waze-community" or "police-data-il"
+ *   verifiedAt {string}  ISO date of last verification
+ *
+ * Expired entries (those with expiresAt < now) are pruned from localStorage
+ * before merging so they never reach the map.
+ */
 async function loadAllCameras() {
+  // 1. Local seed
   let seedCameras = [];
   try {
     const res = await fetch('./cameras.json');
-    seedCameras = await res.json();
+    if (res.ok) seedCameras = await res.json();
   } catch (err) {
     console.warn('[CameraAI] Could not load cameras.json:', err);
   }
+  // Stamp seed cameras with source info if not already present
+  seedCameras = seedCameras.map(c => ({
+    source: 'local-seed',
+    verifiedAt: null,
+    ...c
+  }));
 
+  // 2. External feed (optional, fail-silent)
+  let externalCameras = [];
+  if (EXTERNAL_FEED_URL) {
+    try {
+      const res = await fetch(EXTERNAL_FEED_URL);
+      if (res.ok) {
+        const raw = await res.json();
+        if (Array.isArray(raw)) {
+          externalCameras = raw.map(c => ({
+            source: c.source || 'external-feed',
+            verifiedAt: c.verifiedAt || new Date().toISOString(),
+            placeholder: false,
+            ...c
+          }));
+          console.info(`[CameraAI] External feed: ${externalCameras.length} cameras`);
+        }
+      }
+    } catch (err) {
+      console.warn('[CameraAI] External feed unavailable:', err);
+    }
+  }
+
+  // 3. User-reported (localStorage), after pruning expired entries
+  pruneExpiredCameras();
   const reported = loadReportedFromStorage();
-  allCameras = [...seedCameras, ...reported];
 
+  // Merge: seed → external (by id, external wins on conflict) → reported
+  const byId = new Map();
+  seedCameras.forEach(c => byId.set(c.id, c));
+  externalCameras.forEach(c => byId.set(c.id, c)); // external overrides seed for same id
+  reported.forEach(c => byId.set(c.id, c));         // user reports always win
+
+  allCameras = Array.from(byId.values());
   allCameras.forEach(addCameraMarker);
+}
+
+/**
+ * Remove entries from localStorage whose expiresAt timestamp has passed.
+ * Cleans up police / mobile-cam markers without requiring a page reload.
+ */
+function pruneExpiredCameras() {
+  const now = Date.now();
+  const stored = loadReportedFromStorage();
+  const live = stored.filter(c => !c.expiresAt || c.expiresAt > now);
+  if (live.length !== stored.length) {
+    saveReportedToStorage(live);
+    // Also remove any already-placed markers for expired entries
+    stored
+      .filter(c => c.expiresAt && c.expiresAt <= now)
+      .forEach(c => {
+        const entry = markers.get(c.id);
+        if (entry) { map.removeLayer(entry.marker); markers.delete(c.id); }
+      });
+  }
+}
+
+// Throttle: prune at most once per minute during GPS ticks
+let _lastPrune = 0;
+function maybePruneExpired() {
+  const now = Date.now();
+  if (now - _lastPrune > 60_000) { _lastPrune = now; pruneExpiredCameras(); }
 }
 
 function loadReportedFromStorage() {
@@ -334,16 +424,34 @@ function saveReportedToStorage(reported) {
   localStorage.setItem(LS_KEY_REPORTED, JSON.stringify(reported));
 }
 
-/** Add a single camera to the map (or update its marker colour). */
+/**
+ * Pick a pin colour by camera type, falling back to distance-based colouring
+ * for ordinary fixed cameras.
+ */
+function iconColorForCamera(camera, distMetres) {
+  switch (camera.type) {
+    case 'משטרה':              return '#1a3a8f'; // dark blue
+    case 'מצלמה ניידת':       return '#e67e22'; // orange
+    case 'מצלמת משתמש':       return '#9b59b6'; // purple
+    default:                   return colorForDistance(distMetres);
+  }
+}
+
+/** Add a single camera to the map. */
 function addCameraMarker(camera) {
   const dist = currentPos
     ? haversineMetres(currentPos.lat, currentPos.lng, camera.lat, camera.lng)
     : null;
 
-  const icon = makeMarkerIcon(colorForDistance(dist));
+  const icon = makeMarkerIcon(iconColorForCamera(camera, dist));
   const marker = L.marker([camera.lat, camera.lng], { icon });
 
-  marker.bindPopup(() => buildPopupContent(camera, dist));
+  marker.bindPopup(() => {
+    const freshDist = currentPos
+      ? haversineMetres(currentPos.lat, currentPos.lng, camera.lat, camera.lng)
+      : null;
+    return buildPopupContent(camera, freshDist);
+  });
   marker.addTo(map);
   markers.set(camera.id, { marker, camera });
 }
@@ -352,10 +460,38 @@ function buildPopupContent(camera, distMetres) {
   const distStr = distMetres !== null
     ? `<div class="popup-dist">📍 ${Math.round(distMetres)} מטר ממך</div>`
     : '';
-  const sourceTag = camera.placeholder ? '' : ' 🟡 <small>(משתמש)</small>';
-  return `<div class="popup-type">${camera.type}${sourceTag}</div>
+
+  // Source badge
+  let sourceBadge = '';
+  if (camera.source === 'external-feed') {
+    sourceBadge = ' <small class="popup-source">🌐 פיד חיצוני</small>';
+  } else if (!camera.placeholder && camera.source !== 'local-seed') {
+    sourceBadge = ' <small class="popup-source">🟡 משתמש</small>';
+  }
+
+  // Expiry line for temporary markers
+  let expiryStr = '';
+  if (camera.expiresAt) {
+    const remaining = camera.expiresAt - Date.now();
+    if (remaining > 0) {
+      const h = Math.floor(remaining / 3_600_000);
+      const m = Math.floor((remaining % 3_600_000) / 60_000);
+      expiryStr = `<div class="popup-expiry">⏳ פג תוקף בעוד ${h > 0 ? h + 'ש׳ ' : ''}${m}ד׳</div>`;
+    } else {
+      expiryStr = `<div class="popup-expiry">⚠️ פג תוקף</div>`;
+    }
+  }
+
+  // verifiedAt badge
+  let verifiedStr = '';
+  if (camera.verifiedAt) {
+    const d = new Date(camera.verifiedAt).toLocaleDateString('he-IL');
+    verifiedStr = `<div class="popup-verified">✅ אומת: ${d}</div>`;
+  }
+
+  return `<div class="popup-type">${camera.type}${sourceBadge}</div>
           <div class="popup-desc">${camera.description}</div>
-          ${distStr}`;
+          ${distStr}${expiryStr}${verifiedStr}`;
 }
 
 // ─── GPS Tracking ─────────────────────────────────────────────────────────────
@@ -393,6 +529,7 @@ function onGPSUpdate(pos) {
   updateStatusBar(currentPos);
   updateNextCameraDisplay();
   updateMarkerColors();
+  maybePruneExpired();
   checkAlerts();
 }
 
@@ -423,12 +560,15 @@ function updateStatusBar(pos) {
 /** Re-colour every marker based on current position. */
 function updateMarkerColors() {
   if (!currentPos) return;
+  const now = Date.now();
   markers.forEach(({ marker, camera }) => {
+    // Don't re-colour expired markers — pruner will remove them
+    if (camera.expiresAt && camera.expiresAt <= now) return;
+
     const dist = haversineMetres(currentPos.lat, currentPos.lng, camera.lat, camera.lng);
-    const icon = makeMarkerIcon(colorForDistance(dist));
+    const icon = makeMarkerIcon(iconColorForCamera(camera, dist));
     marker.setIcon(icon);
 
-    // Keep popup content fresh when open
     if (marker.isPopupOpen()) {
       marker.setPopupContent(buildPopupContent(camera, dist));
     }
@@ -451,6 +591,9 @@ function checkAlerts() {
   const now = Date.now();
 
   allCameras.forEach((camera) => {
+    // Skip expired temporary markers
+    if (camera.expiresAt && camera.expiresAt <= now) return;
+
     const dist = haversineMetres(currentPos.lat, currentPos.lng, camera.lat, camera.lng);
     if (dist > threshold) return;
 
@@ -537,7 +680,117 @@ function playBeep() {
 
 // ─── Reporting ────────────────────────────────────────────────────────────────
 
+/**
+ * "דווח מצלמה כאן" — requires a photo taken with the rear camera.
+ * Programmatically opens the file/camera picker; actual submission happens
+ * in the report-photo-input change listener → verifyReportPhoto().
+ */
 function reportCameraHere() {
+  if (!currentPos) {
+    showToast('ממתין לאות GPS...');
+    return;
+  }
+  // Trigger the hidden <input type="file" capture="environment">
+  document.getElementById('report-photo-input').click();
+}
+
+/**
+ * Verify a report photo before accepting the camera report.
+ *
+ * Checks performed:
+ *   1. File must be non-empty.
+ *   2. MIME type must start with "image/".
+ *   3. SHA-256 hash of the file must not already exist in localStorage
+ *      (prevents submitting the same photo twice).
+ *
+ * Hook point for backend / AI validation:
+ *   Replace or extend the section marked TODO below to call your own
+ *   endpoint for duplicate-detection, blur-detection, or AI classification.
+ *   The function is async so awaiting a fetch() works directly.
+ *
+ * @param {File} file  The image file selected by the user.
+ */
+async function verifyReportPhoto(file) {
+  // Guard: empty input (user cancelled)
+  if (!file) return;
+
+  // Guard: must be an image
+  if (!file.type.startsWith('image/')) {
+    showToast('יש לצלם תמונה של המצלמה 📷');
+    return;
+  }
+
+  // Guard: file must have content
+  if (file.size === 0) {
+    showToast('התמונה ריקה — נסה שוב');
+    return;
+  }
+
+  showToast('בודק תמונה...');
+
+  try {
+    // Compute SHA-256 of the raw file bytes
+    const buffer = await file.arrayBuffer();
+    const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
+    const hashHex = Array.from(new Uint8Array(hashBuffer))
+      .map(b => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    // Check against known hashes
+    let knownHashes = [];
+    try { knownHashes = JSON.parse(localStorage.getItem(LS_KEY_PHOTO_HASHES) || '[]'); }
+    catch { knownHashes = []; }
+
+    if (knownHashes.includes(hashHex)) {
+      showToast('תמונה זו כבר דווחה בעבר ⚠️', 4000);
+      return;
+    }
+
+    // ── TODO: Backend / AI validation hook ────────────────────────────────
+    // Uncomment and adapt the block below to send the image for server-side
+    // duplicate detection, blur check, or AI camera classification:
+    //
+    // const formData = new FormData();
+    // formData.append('photo', file);
+    // formData.append('lat', currentPos.lat);
+    // formData.append('lng', currentPos.lng);
+    // const resp = await fetch('https://your-backend.example.com/api/verify', {
+    //   method: 'POST', body: formData
+    // });
+    // if (!resp.ok) { showToast('שגיאת שרת — נסה שוב'); return; }
+    // const { approved, reason } = await resp.json();
+    // if (!approved) { showToast(`דחיית דיווח: ${reason}`); return; }
+    // ── End of hook ───────────────────────────────────────────────────────
+
+    // All checks passed — persist the hash and add the camera
+    knownHashes.push(hashHex);
+    localStorage.setItem(LS_KEY_PHOTO_HASHES, JSON.stringify(knownHashes));
+
+    const camera = {
+      id: Date.now(),
+      lat: currentPos.lat,
+      lng: currentPos.lng,
+      type: 'מצלמת משתמש',
+      description: 'דווח על ידי משתמש - ' + new Date().toLocaleDateString('he-IL'),
+      placeholder: false,
+      source: 'user-report',
+      verifiedAt: null
+    };
+
+    persistAndAddCamera(camera);
+    showToast('מצלמה דווחה בהצלחה! 📸');
+
+  } catch (err) {
+    console.error('[CameraAI] Photo verification error:', err);
+    showToast('שגיאה בבדיקת התמונה');
+  }
+}
+
+/**
+ * Report a police presence at the current GPS position.
+ * Marker auto-expires after 5 hours (POLICE_TTL_MS).
+ */
+function reportPoliceHere() {
   if (!currentPos) {
     showToast('ממתין לאות GPS...');
     return;
@@ -547,34 +800,43 @@ function reportCameraHere() {
     id: Date.now(),
     lat: currentPos.lat,
     lng: currentPos.lng,
-    type: 'מצלמת משתמש',
-    description: 'דווח על ידי משתמש - ' + new Date().toLocaleDateString('he-IL'),
-    placeholder: false
+    type: 'משטרה',
+    description: 'נוכחות משטרתית - ' + new Date().toLocaleTimeString('he-IL'),
+    placeholder: false,
+    source: 'user-report',
+    verifiedAt: null,
+    expiresAt: Date.now() + POLICE_TTL_MS
   };
 
   persistAndAddCamera(camera);
-  showToast('מצלמה דווחה בהצלחה! 📸');
+  showToast('משטרה דווחה! תפוג בעוד 5 שעות 🚔');
 }
 
-function addTestCamera() {
+/**
+ * Report a mobile speed camera at the current GPS position.
+ * Alert text says "חשד למצלמת מהירות ניידת".
+ * Marker auto-expires after 24 hours (MOBILE_CAM_TTL_MS).
+ */
+function reportMobileCameraHere() {
   if (!currentPos) {
     showToast('ממתין לאות GPS...');
     return;
   }
 
-  // Small random offset (~±100m) so test camera is near but not on top of user
-  const offset = () => (Math.random() - 0.5) * 0.002;
   const camera = {
     id: Date.now(),
-    lat: currentPos.lat + offset(),
-    lng: currentPos.lng + offset(),
-    type: 'מצלמת בדיקה',
-    description: 'מצלמת בדיקה - ' + new Date().toLocaleTimeString('he-IL'),
-    placeholder: false
+    lat: currentPos.lat,
+    lng: currentPos.lng,
+    type: 'מצלמה ניידת',
+    description: 'חשד למצלמת מהירות ניידת - ' + new Date().toLocaleTimeString('he-IL'),
+    placeholder: false,
+    source: 'user-report',
+    verifiedAt: null,
+    expiresAt: Date.now() + MOBILE_CAM_TTL_MS
   };
 
   persistAndAddCamera(camera);
-  showToast('מצלמת בדיקה נוספה 🧪');
+  showToast('מצלמה ניידת דווחה! תפוג בעוד 24 שעות 🚗📷');
 }
 
 function persistAndAddCamera(camera) {
@@ -692,11 +954,20 @@ function bindUI() {
     map.flyTo([currentPos.lat, currentPos.lng], 16, { duration: 1 });
   });
 
-  // Report camera
+  // Report camera (opens camera picker → verifyReportPhoto)
   document.getElementById('btn-report').addEventListener('click', reportCameraHere);
 
-  // Add test camera
-  document.getElementById('btn-add-test').addEventListener('click', addTestCamera);
+  // Report police presence
+  document.getElementById('btn-police').addEventListener('click', reportPoliceHere);
+
+  // Report mobile speed camera
+  document.getElementById('btn-mobile-cam').addEventListener('click', reportMobileCameraHere);
+
+  // Hidden photo input — fires after user takes/selects a photo
+  document.getElementById('report-photo-input').addEventListener('change', (e) => {
+    verifyReportPhoto(e.target.files[0]);
+    e.target.value = ''; // reset so the same photo can't be re-submitted by accident
+  });
 
   // Alert overlay dismiss
   document.getElementById('alert-dismiss').addEventListener('click', () => {

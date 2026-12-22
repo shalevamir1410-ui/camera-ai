@@ -1,5 +1,5 @@
 // CameraAI Service Worker - cache-first strategy
-const CACHE_NAME = 'cameraai-v3';
+const CACHE_NAME = 'cameraai-v5';
 const CACHE_URLS = [
   '/',
   '/index.html',

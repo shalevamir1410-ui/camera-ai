@@ -70,19 +70,33 @@
        FLOATING ACTION BUTTONS
   ═══════════════════════════════════════════ -->
   <div id="fab-panel" role="group" aria-label="כפתורי פעולה מהירה">
-    <!-- Report camera — most prominent, pulsing -->
+    <!-- Report camera — most prominent, pulsing. Click triggers photo capture. -->
     <button id="btn-report" class="fab fab-report" aria-label="דווח על מצלמה כאן">
       📸 דווח מצלמה כאן
+    </button>
+    <!-- Report police presence — expires in 5 hours -->
+    <button id="btn-police" class="fab fab-police" aria-label="דווח משטרה">
+      🚔 משטרה
+    </button>
+    <!-- Report mobile speed camera — expires in 24 hours -->
+    <button id="btn-mobile-cam" class="fab fab-mobile-cam" aria-label="דווח מצלמת מהירות ניידת">
+      🚗📷 מצלמה ניידת
     </button>
     <!-- Center map on user -->
     <button id="btn-center" class="fab fab-center" aria-label="מרכז מפה עלי">
       🎯 מרכז עלי
     </button>
-    <!-- Add a nearby test camera for testing alerts -->
-    <button id="btn-add-test" class="fab fab-add-test" aria-label="הוסף מצלמת בדיקה">
-      ➕ מצלמת בדיקה
-    </button>
   </div>
+
+  <!-- Hidden photo input — triggered programmatically by btn-report -->
+  <input
+    type="file"
+    id="report-photo-input"
+    accept="image/*"
+    capture="environment"
+    style="display:none"
+    aria-hidden="true"
+  />
 
   <!-- ═══════════════════════════════════════════
        SETTINGS DRAWER (slides in from right)

@@ -219,11 +219,20 @@ input, select {
   background: #1a4a80;
 }
 
-.fab-add-test {
-  background: #2a5a2a;
+/* Police report button — dark blue */
+.fab-police {
+  background: #1a3a8f;
 }
-.fab-add-test:hover {
-  background: #336633;
+.fab-police:hover {
+  background: #24509e;
+}
+
+/* Mobile camera button — orange */
+.fab-mobile-cam {
+  background: #c0620a;
+}
+.fab-mobile-cam:hover {
+  background: #d4710e;
 }
 
 /* Report button — prominent, animated */
@@ -585,6 +594,21 @@ input, select {
   font-size: 0.8rem;
   color: var(--success);
   font-weight: 600;
+}
+.popup-expiry {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  color: var(--warning);
+}
+.popup-verified {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.popup-source {
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-weight: 400;
 }
 .leaflet-control-attribution {
   background: rgba(22,33,62,0.8) !important;
