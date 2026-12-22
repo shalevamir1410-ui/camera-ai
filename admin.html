@@ -142,7 +142,10 @@
       border-radius: 6px;
       object-fit: cover;
       display: block;
+      cursor: zoom-in;
+      transition: opacity 0.15s;
     }
+    .report-photo:hover { opacity: 0.85; }
     .report-photo-missing {
       display: flex;
       align-items: center;
@@ -154,6 +157,45 @@
       color: var(--muted);
       margin-top: 10px;
     }
+
+    /* ── Lightbox ── */
+    #lightbox {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.88);
+      z-index: 9999;
+      align-items: center;
+      justify-content: center;
+      cursor: zoom-out;
+    }
+    #lightbox.open { display: flex; }
+    #lightbox img {
+      max-width: min(96vw, 1200px);
+      max-height: 90vh;
+      border-radius: 8px;
+      object-fit: contain;
+      box-shadow: 0 8px 40px rgba(0,0,0,0.8);
+      cursor: default;
+    }
+    #lightbox-close {
+      position: absolute;
+      top: 16px;
+      left: 16px;    /* RTL: left = visual right edge */
+      background: rgba(255,255,255,0.15);
+      border: none;
+      color: #fff;
+      font-size: 1.4rem;
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.15s;
+    }
+    #lightbox-close:hover { background: rgba(255,255,255,0.3); }
 
     .report-status {
       font-size: 0.75rem;
@@ -288,6 +330,12 @@
   </div>
 
   <div id="report-list"></div>
+</div>
+
+<!-- ── Lightbox ── -->
+<div id="lightbox" role="dialog" aria-modal="true" aria-label="תצוגת תמונה מוגדלת">
+  <button id="lightbox-close" aria-label="סגור תמונה">✕</button>
+  <img id="lightbox-img" src="" alt="תמונת מצלמה מוגדלת" />
 </div>
 
 <script>
@@ -444,9 +492,14 @@ function renderReports(reports) {
     const mapsUrl = `https://www.google.com/maps?q=${r.lat},${r.lng}`;
     const statusLabel = { pending: 'ממתין', approved: 'אושר', rejected: 'נדחה' }[r.status] || r.status;
 
-    const photoHtml = r.photoUrl
-      ? `<img src="${escHtml(r.photoUrl)}" class="report-photo" alt="תמונת מצלמה" loading="lazy" />`
-      : `<div class="report-photo-missing">📷 תמונה לא זמינה (אוחסן מקומית)</div>`;
+    const photoSrc = r.photoUrl || r.photoPreview || null;
+    const photoHtml = photoSrc
+      ? `<img src="${escHtml(photoSrc)}" class="report-photo"
+              alt="תצוגה מקדימה של המצלמה"
+              loading="lazy"
+              onclick="openLightbox(this.src)"
+              title="לחץ להגדלה" />`
+      : `<div class="report-photo-missing">📷 תמונה לא זמינה</div>`;
 
     const actionButtons = r.status === 'pending' ? `
       <button class="btn-approve" onclick="handleAction('${escHtml(r.id)}','approve')">✅ אשר</button>
@@ -547,6 +600,31 @@ async function handleAction(reportId, action) {
   // Refresh stats
   loadReports();
 }
+
+// ── Lightbox ──────────────────────────────────────────────────────────────────
+
+function openLightbox(src) {
+  const lb  = document.getElementById('lightbox');
+  const img = document.getElementById('lightbox-img');
+  img.src = src;
+  lb.classList.add('open');
+  document.addEventListener('keydown', _lbKeyHandler);
+}
+
+function closeLightbox() {
+  const lb = document.getElementById('lightbox');
+  lb.classList.remove('open');
+  document.getElementById('lightbox-img').src = '';
+  document.removeEventListener('keydown', _lbKeyHandler);
+}
+
+function _lbKeyHandler(e) { if (e.key === 'Escape') closeLightbox(); }
+
+// Close on backdrop click (not on the image itself)
+document.getElementById('lightbox').addEventListener('click', (e) => {
+  if (e.target === document.getElementById('lightbox')) closeLightbox();
+});
+document.getElementById('lightbox-close').addEventListener('click', closeLightbox);
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 

@@ -765,23 +765,64 @@ async function verifyReportPhoto(file) {
 }
 
 /**
+ * Compress a photo File to a JPEG Data URL using an offscreen canvas.
+ * Images wider than maxWidth are scaled down proportionally.
+ * Returns a Data URL string, or null if the browser doesn't support canvas.
+ *
+ * @param {File}   file      Source image file
+ * @param {number} maxWidth  Maximum output width in pixels (default 640)
+ * @param {number} quality   JPEG quality 0–1 (default 0.65)
+ * @returns {Promise<string|null>}
+ */
+function compressPhotoToDataURL(file, maxWidth = 640, quality = 0.65) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      try {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const w = Math.round(img.width  * scale);
+        const h = Math.round(img.height * scale);
+        const canvas = document.createElement('canvas');
+        canvas.width  = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch (e) {
+        console.warn('[CameraAI] Canvas compression failed:', e);
+        resolve(null);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+    img.src = url;
+  });
+}
+
+/**
  * Submit a camera report to the backend for admin review.
  *
  * The report is NOT added to the live map or LS_KEY_REPORTED.
  * It enters a `pending` state until an admin approves it.
  *
  * Backend integration hook:
- *   This function is wired to send a multipart POST to REPORT_ENDPOINT.
+ *   Set REPORT_ENDPOINT to your Edge Function / Cloud Function URL.
  *   For Supabase: upload the photo to Storage, then INSERT into
  *   `pending_reports` with status='pending'.
  *   For Firebase: upload to Cloud Storage, then add a Firestore doc.
- *   Set REPORT_ENDPOINT to your Edge Function / Cloud Function URL.
  *   The server must return JSON: { ok: true, reportId: "..." }
+ *
+ *   Storage upload hook (inside the REPORT_ENDPOINT branch below):
+ *   - Supabase Storage: supabase.storage.from('reports').upload(path, photoFile)
+ *   - Firebase Storage: ref(storage, path) → uploadBytes() → getDownloadURL()
+ *   Store the resulting public URL as photoUrl in the pending_reports record.
  *
  * Local fallback:
  *   If the network call fails (or REPORT_ENDPOINT is empty), the report
- *   is saved to LS_KEY_PENDING so it can be retried later or reviewed
- *   locally via admin.html.
+ *   metadata is saved to LS_KEY_PENDING.  A canvas-compressed JPEG preview
+ *   (≤640px wide, quality 0.65) is attached as `photoPreview` (Data URL) so
+ *   admin.html can show a thumbnail.  If the preview would exceed localStorage
+ *   quota it is silently omitted — the metadata is always saved.
  *
  * @param {{ lat: number, lng: number, photoFile: File, hashHex: string, createdAt: string }} report
  */
@@ -792,13 +833,14 @@ async function submitPendingCameraReport({ lat, lng, photoFile, hashHex, created
     status:    'pending',
     fileName:  photoFile.name,
     fileSize:  photoFile.size,
-    fileType:  photoFile.type
+    fileType:  photoFile.type,
+    photoUrl:  null,      // filled by backend on success
+    photoPreview: null    // filled locally by canvas compression (fallback only)
   };
 
   // ── Backend / DB hook ──────────────────────────────────────────────────────
-  // Replace REPORT_ENDPOINT with your Supabase Edge Function or Firebase
-  // Cloud Function URL. Leave empty to skip the network call and use local
-  // fallback only.
+  // Set REPORT_ENDPOINT to your Supabase Edge Function or Firebase Cloud
+  // Function URL.  Leave empty to skip the network call and use local fallback.
   //
   // Example Supabase Edge Function:
   //   const REPORT_ENDPOINT = 'https://xyz.supabase.co/functions/v1/submit-report';
@@ -820,6 +862,9 @@ async function submitPendingCameraReport({ lat, lng, photoFile, hashHex, created
       if (resp.ok) {
         const data = await resp.json();
         console.info('[CameraAI] Report submitted:', data.reportId);
+        // If the server also uploaded the photo to Storage and returned a URL,
+        // it will come back as data.photoUrl — store it for reference.
+        // reportMeta.photoUrl = data.photoUrl || null;
         showToast('הדיווח נשלח לבדיקה! 📸✅');
         return; // success — no need for local backup
       }
@@ -829,16 +874,34 @@ async function submitPendingCameraReport({ lat, lng, photoFile, hashHex, created
     }
   }
 
-  // Local fallback — save metadata to pending queue (photo bytes not persisted,
-  // only metadata; full image is not feasible in localStorage due to size limits)
+  // ── Local fallback ─────────────────────────────────────────────────────────
+  // Compress the photo to a small JPEG Data URL for preview in admin.html.
+  // Wrapped separately so a quota error never blocks saving the metadata.
+  try {
+    const preview = await compressPhotoToDataURL(photoFile, 640, 0.65);
+    if (preview) reportMeta.photoPreview = preview;
+  } catch (compressErr) {
+    console.warn('[CameraAI] Photo compression skipped:', compressErr);
+  }
+
   try {
     const queue = JSON.parse(localStorage.getItem(LS_KEY_PENDING) || '[]');
     queue.push(reportMeta);
     localStorage.setItem(LS_KEY_PENDING, JSON.stringify(queue));
     showToast('הדיווח נשמר מקומית לבדיקה 📋');
-  } catch (err) {
-    console.error('[CameraAI] Could not save to pending queue:', err);
-    showToast('שגיאה בשמירת הדיווח');
+  } catch (quotaErr) {
+    // localStorage quota exceeded — retry without the preview
+    console.warn('[CameraAI] Quota hit with preview, retrying without it:', quotaErr);
+    try {
+      reportMeta.photoPreview = null;
+      const queue = JSON.parse(localStorage.getItem(LS_KEY_PENDING) || '[]');
+      queue.push(reportMeta);
+      localStorage.setItem(LS_KEY_PENDING, JSON.stringify(queue));
+      showToast('הדיווח נשמר (ללא תצוגה מקדימה) 📋');
+    } catch (err) {
+      console.error('[CameraAI] Could not save to pending queue:', err);
+      showToast('שגיאה בשמירת הדיווח');
+    }
   }
 }
 
