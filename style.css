@@ -451,6 +451,21 @@ input, select {
 
 .btn-voice-test  { background: var(--accent); }
 .btn-export      { background: #2a5a2a; }
+.btn-compass     { background: #2a4a6a; }
+.btn-admin       {
+  background: #3a1a4a;
+  display: block;
+  text-decoration: none;
+  text-align: center;
+}
+.btn-admin:hover { opacity: 0.85; }
+
+.drawer-hint {
+  margin-top: 8px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
 .btn-import-wrap {
   margin-top: 8px;
 }

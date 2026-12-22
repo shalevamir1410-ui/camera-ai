@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html dir="rtl" lang="he">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>CameraAI — דאשבורד מנהל</title>
+  <style>
+    /* ── Variables ── */
+    :root {
+      --bg:      #0d1117;
+      --surface: #161b22;
+      --border:  #30363d;
+      --text:    #e6edf3;
+      --muted:   #8b949e;
+      --primary: #e94560;
+      --success: #3fb950;
+      --warning: #d29922;
+      --danger:  #da3633;
+      --radius:  8px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Arial, sans-serif;
+      font-size: 15px;
+      min-height: 100vh;
+      direction: rtl;
+    }
+
+    /* ── Login screen ── */
+    #login-screen {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 24px;
+      gap: 16px;
+    }
+    #login-screen h1 { font-size: 1.4rem; color: var(--primary); }
+    #login-screen p  { font-size: 0.88rem; color: var(--muted); text-align: center; }
+
+    .login-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 32px 28px;
+      width: min(360px, 96vw);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .login-box label { font-size: 0.82rem; color: var(--muted); }
+    .login-box input {
+      padding: 10px 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      color: var(--text);
+      font-size: 1rem;
+      width: 100%;
+      letter-spacing: 0.15em;
+    }
+    .login-box input:focus { outline: none; border-color: var(--primary); }
+
+    #login-error {
+      font-size: 0.82rem;
+      color: var(--danger);
+      min-height: 1.2em;
+      text-align: center;
+    }
+
+    /* ── Dashboard ── */
+    #dashboard { display: none; padding: 20px; max-width: 960px; margin: 0 auto; }
+
+    .admin-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .admin-header h1 { font-size: 1.3rem; color: var(--primary); }
+
+    .admin-stats {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 20px;
+      min-width: 120px;
+    }
+    .stat-card .stat-num  { font-size: 1.8rem; font-weight: 800; color: var(--warning); }
+    .stat-card .stat-label { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+
+    /* ── Report cards ── */
+    #report-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .report-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 12px;
+      align-items: start;
+    }
+    .report-card.approved { border-color: var(--success); }
+    .report-card.rejected { border-color: var(--danger); opacity: 0.6; }
+
+    .report-meta { display: flex; flex-direction: column; gap: 6px; }
+    .report-id   { font-size: 0.72rem; color: var(--muted); font-family: monospace; }
+    .report-loc  { font-size: 0.88rem; }
+    .report-loc a { color: #58a6ff; text-decoration: none; }
+    .report-loc a:hover { text-decoration: underline; }
+    .report-time { font-size: 0.78rem; color: var(--muted); }
+    .report-hash { font-size: 0.65rem; color: var(--muted); font-family: monospace;
+                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                   max-width: 320px; }
+
+    .report-photo {
+      margin-top: 10px;
+      max-width: 100%;
+      max-height: 200px;
+      border-radius: 6px;
+      object-fit: cover;
+      display: block;
+    }
+    .report-photo-missing {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 80px;
+      background: rgba(255,255,255,0.04);
+      border-radius: 6px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 10px;
+    }
+
+    .report-status {
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 12px;
+      display: inline-block;
+      margin-top: 4px;
+    }
+    .report-status.pending  { background: rgba(210,153,34,0.2); color: var(--warning); }
+    .report-status.approved { background: rgba(63,185,80,0.2);  color: var(--success); }
+    .report-status.rejected { background: rgba(218,54,51,0.2);  color: var(--danger);  }
+
+    .report-actions { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+
+    /* ── Buttons ── */
+    button, .btn {
+      cursor: pointer;
+      border: none;
+      font-family: inherit;
+      border-radius: var(--radius);
+      font-weight: 600;
+      padding: 8px 16px;
+      font-size: 0.85rem;
+      transition: opacity 0.15s;
+    }
+    button:hover, .btn:hover { opacity: 0.85; }
+    button:active { opacity: 0.7; }
+
+    .btn-approve { background: var(--success); color: #0d1117; }
+    .btn-reject  { background: var(--danger);  color: #fff; }
+    .btn-logout  { background: var(--border);  color: var(--text); font-size: 0.82rem; padding: 6px 14px; }
+
+    /* ── Backend notice ── */
+    .backend-notice {
+      background: rgba(210,153,34,0.1);
+      border: 1px solid var(--warning);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      font-size: 0.82rem;
+      color: var(--warning);
+      margin-bottom: 20px;
+      line-height: 1.6;
+    }
+    .backend-notice code {
+      background: rgba(255,255,255,0.08);
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-size: 0.78rem;
+    }
+
+    /* ── Empty state ── */
+    .empty-state {
+      text-align: center;
+      padding: 48px 16px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    .empty-state .icon { font-size: 2.5rem; margin-bottom: 12px; }
+
+    /* ── Responsive ── */
+    @media (max-width: 600px) {
+      .report-card { grid-template-columns: 1fr; }
+      .report-actions { flex-direction: row; align-items: flex-start; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ══════════════════════════════════════════════
+     LOGIN SCREEN
+══════════════════════════════════════════════ -->
+<div id="login-screen">
+  <h1>🔐 CameraAI Admin</h1>
+  <p>גישה מוגבלת לצוות הניהול בלבד.</p>
+
+  <div class="login-box">
+    <label for="admin-pin">קוד גישה (PIN)</label>
+    <input
+      type="password"
+      id="admin-pin"
+      inputmode="numeric"
+      maxlength="8"
+      placeholder="הקלד קוד גישה"
+      autocomplete="current-password"
+    />
+    <div id="login-error"></div>
+    <button id="btn-login" class="btn-approve" style="width:100%;padding:11px;">
+      כניסה
+    </button>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════
+     DASHBOARD (shown after successful login)
+══════════════════════════════════════════════ -->
+<div id="dashboard">
+  <div class="admin-header">
+    <h1>📋 דאשבורד מנהל — CameraAI</h1>
+    <button id="btn-logout" class="btn-logout">יציאה 🚪</button>
+  </div>
+
+  <!--
+    Backend notice — explains the integration point.
+    Remove this block once a real backend is wired up.
+  -->
+  <div class="backend-notice" id="local-mode-notice">
+    ⚠️ <strong>מצב מקומי:</strong> אין backend מוגדר.
+    הדיווחים מוצגים מ-<code>localStorage</code> (<code>cameraai_pending_queue</code>).
+    לחיבור Supabase / Firebase, הגדר את <code>ADMIN_ENDPOINT</code> ב-<code>admin.html</code>
+    ו-<code>REPORT_ENDPOINT</code> ב-<code>app.js</code>.
+    אישור / דחייה כאן מעדכנים רק את ה-localStorage המקומי.
+  </div>
+
+  <div class="admin-stats">
+    <div class="stat-card">
+      <div class="stat-num" id="stat-pending">0</div>
+      <div class="stat-label">ממתינים לאישור</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-num" id="stat-approved" style="color: var(--success)">0</div>
+      <div class="stat-label">אושרו</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-num" id="stat-rejected" style="color: var(--danger)">0</div>
+      <div class="stat-label">נדחו</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-num" id="stat-total" style="color: var(--muted)">0</div>
+      <div class="stat-label">סה"כ</div>
+    </div>
+  </div>
+
+  <div id="report-list"></div>
+</div>
+
+<script>
+'use strict';
+
+// ── Configuration ────────────────────────────────────────────────────────────
+//
+// ADMIN_ENDPOINT: URL of your backend admin API.
+//
+// Expected GET  → returns JSON array of pending reports:
+//   [{ id, lat, lng, hashHex, createdAt, status, photoUrl? }, ...]
+//
+// Expected POST → approve or reject a single report:
+//   body: { reportId, action: 'approve'|'reject' }
+//   response: { ok: true }
+//   On 'approve': backend moves record to `approved_cameras` table and
+//   returns its new camera_id; this id is then added to the live feed.
+//
+// Set to '' to use local-only mode (localStorage queue).
+const ADMIN_ENDPOINT = ''; // ← e.g. 'https://xyz.supabase.co/functions/v1/admin-reports'
+
+// PIN verification endpoint (optional).
+// Expected POST: { pin: string } → { ok: boolean }
+// If empty, PIN is verified client-side against ADMIN_PIN_HASH (SHA-256 hex).
+// IMPORTANT: never ship a real secret in plain text. Use the hash approach
+// below or, better, verify server-side via ADMIN_ENDPOINT_AUTH.
+const ADMIN_ENDPOINT_AUTH = ''; // ← e.g. 'https://xyz.supabase.co/functions/v1/admin-auth'
+
+// Client-side PIN hash fallback (used only when ADMIN_ENDPOINT_AUTH is empty).
+// Generate: crypto.subtle.digest('SHA-256', new TextEncoder().encode('your-pin'))
+//           then convert to hex.
+// Default below = SHA-256 of '1234' — CHANGE THIS before deploying.
+const ADMIN_PIN_HASH = '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4';
+
+const LS_KEY_PENDING  = 'cameraai_pending_queue';
+const LS_KEY_REPORTED = 'cameraai_reported';
+
+// Session token stored in memory only (clears on page close)
+let _sessionValid = false;
+
+// ── Login ────────────────────────────────────────────────────────────────────
+
+document.getElementById('btn-login').addEventListener('click', attemptLogin);
+document.getElementById('admin-pin').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') attemptLogin();
+});
+
+async function attemptLogin() {
+  const pin = document.getElementById('admin-pin').value.trim();
+  const errEl = document.getElementById('login-error');
+  errEl.textContent = '';
+
+  if (!pin) { errEl.textContent = 'נא להזין קוד גישה'; return; }
+
+  let ok = false;
+
+  if (ADMIN_ENDPOINT_AUTH) {
+    // Server-side verification
+    try {
+      const resp = await fetch(ADMIN_ENDPOINT_AUTH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin })
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        ok = data.ok === true;
+      }
+    } catch (err) {
+      errEl.textContent = 'שגיאת רשת — נסה שוב';
+      return;
+    }
+  } else {
+    // Client-side hash comparison (fallback)
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pin));
+    const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
+    ok = (hex === ADMIN_PIN_HASH);
+  }
+
+  if (ok) {
+    _sessionValid = true;
+    document.getElementById('login-screen').style.display = 'none';
+    document.getElementById('dashboard').style.display = 'block';
+    loadReports();
+  } else {
+    errEl.textContent = 'קוד גישה שגוי';
+    document.getElementById('admin-pin').value = '';
+  }
+}
+
+document.getElementById('btn-logout').addEventListener('click', () => {
+  _sessionValid = false;
+  document.getElementById('dashboard').style.display = 'none';
+  document.getElementById('login-screen').style.display = 'flex';
+  document.getElementById('admin-pin').value = '';
+});
+
+// ── Load Reports ─────────────────────────────────────────────────────────────
+
+async function loadReports() {
+  let reports = [];
+
+  if (ADMIN_ENDPOINT) {
+    // Fetch from backend
+    try {
+      const resp = await fetch(ADMIN_ENDPOINT, { credentials: 'include' });
+      if (resp.ok) {
+        reports = await resp.json();
+        document.getElementById('local-mode-notice').style.display = 'none';
+      }
+    } catch (err) {
+      console.warn('[Admin] Backend unreachable, falling back to localStorage', err);
+    }
+  }
+
+  // Local fallback / merge with backend
+  if (reports.length === 0) {
+    try {
+      reports = JSON.parse(localStorage.getItem(LS_KEY_PENDING) || '[]');
+    } catch { reports = []; }
+  }
+
+  renderReports(reports);
+}
+
+// ── Render ────────────────────────────────────────────────────────────────────
+
+function renderReports(reports) {
+  const list = document.getElementById('report-list');
+
+  const counts = { pending: 0, approved: 0, rejected: 0 };
+  reports.forEach(r => { if (counts[r.status] !== undefined) counts[r.status]++; });
+  document.getElementById('stat-pending').textContent  = counts.pending;
+  document.getElementById('stat-approved').textContent = counts.approved;
+  document.getElementById('stat-rejected').textContent = counts.rejected;
+  document.getElementById('stat-total').textContent    = reports.length;
+
+  if (reports.length === 0) {
+    list.innerHTML = `<div class="empty-state">
+      <div class="icon">📭</div>
+      <div>אין דיווחים ממתינים</div>
+    </div>`;
+    return;
+  }
+
+  // Show pending first, then rest
+  const sorted = [...reports].sort((a, b) => {
+    const order = { pending: 0, approved: 1, rejected: 2 };
+    return (order[a.status] ?? 3) - (order[b.status] ?? 3);
+  });
+
+  list.innerHTML = sorted.map(r => {
+    const date = new Date(r.createdAt).toLocaleString('he-IL');
+    const mapsUrl = `https://www.google.com/maps?q=${r.lat},${r.lng}`;
+    const statusLabel = { pending: 'ממתין', approved: 'אושר', rejected: 'נדחה' }[r.status] || r.status;
+
+    const photoHtml = r.photoUrl
+      ? `<img src="${escHtml(r.photoUrl)}" class="report-photo" alt="תמונת מצלמה" loading="lazy" />`
+      : `<div class="report-photo-missing">📷 תמונה לא זמינה (אוחסן מקומית)</div>`;
+
+    const actionButtons = r.status === 'pending' ? `
+      <button class="btn-approve" onclick="handleAction('${escHtml(r.id)}','approve')">✅ אשר</button>
+      <button class="btn-reject"  onclick="handleAction('${escHtml(r.id)}','reject')">❌ דחה</button>
+    ` : '';
+
+    return `<div class="report-card ${r.status}" id="card-${escHtml(r.id)}">
+      <div class="report-meta">
+        <div class="report-id">${escHtml(r.id)}</div>
+        <div class="report-loc">
+          📍 <a href="${mapsUrl}" target="_blank" rel="noopener">
+            ${Number(r.lat).toFixed(5)}, ${Number(r.lng).toFixed(5)}
+          </a>
+        </div>
+        <div class="report-time">🕐 ${date}</div>
+        <div class="report-hash" title="${escHtml(r.hashHex)}">SHA-256: ${escHtml(r.hashHex)}</div>
+        <span class="report-status ${r.status}">${statusLabel}</span>
+        ${photoHtml}
+      </div>
+      <div class="report-actions">${actionButtons}</div>
+    </div>`;
+  }).join('');
+}
+
+// ── Actions ───────────────────────────────────────────────────────────────────
+
+async function handleAction(reportId, action) {
+  if (!_sessionValid) return;
+
+  if (ADMIN_ENDPOINT) {
+    try {
+      const resp = await fetch(ADMIN_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ reportId, action })
+      });
+
+      if (!resp.ok) {
+        alert('שגיאת שרת: ' + resp.status);
+        return;
+      }
+
+      // If backend approves a camera, it should return the new camera object
+      // so we can add it to the live approved feed:
+      //
+      // const { camera } = await resp.json();
+      // addApprovedCamera(camera);  // wire to your live update mechanism
+
+    } catch (err) {
+      alert('שגיאת רשת בעת שמירה');
+      return;
+    }
+  } else {
+    // Local-only mode: update status in localStorage
+    try {
+      const queue = JSON.parse(localStorage.getItem(LS_KEY_PENDING) || '[]');
+      const idx = queue.findIndex(r => r.id === reportId);
+      if (idx === -1) return;
+      queue[idx].status = action === 'approve' ? 'approved' : 'rejected';
+
+      // On approval (local mode): add to the live cameras localStorage
+      if (action === 'approve') {
+        const r = queue[idx];
+        const camera = {
+          id:          Date.now(),
+          lat:         r.lat,
+          lng:         r.lng,
+          type:        'מצלמת משתמש',
+          description: `אושר ע"י מנהל — ${new Date().toLocaleDateString('he-IL')}`,
+          placeholder: false,
+          source:      'admin-approved',
+          verifiedAt:  new Date().toISOString()
+        };
+        const reported = JSON.parse(localStorage.getItem(LS_KEY_REPORTED) || '[]');
+        reported.push(camera);
+        localStorage.setItem(LS_KEY_REPORTED, JSON.stringify(reported));
+      }
+
+      localStorage.setItem(LS_KEY_PENDING, JSON.stringify(queue));
+    } catch (err) {
+      console.error('[Admin] localStorage update failed:', err);
+      return;
+    }
+  }
+
+  // Update card UI immediately without full reload
+  const card = document.getElementById('card-' + reportId);
+  if (card) {
+    card.classList.remove('pending', 'approved', 'rejected');
+    card.classList.add(action === 'approve' ? 'approved' : 'rejected');
+    card.querySelector('.report-status').className = `report-status ${action === 'approve' ? 'approved' : 'rejected'}`;
+    card.querySelector('.report-status').textContent = action === 'approve' ? 'אושר' : 'נדחה';
+    const actionsEl = card.querySelector('.report-actions');
+    if (actionsEl) actionsEl.innerHTML = '';
+  }
+
+  // Refresh stats
+  loadReports();
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function escHtml(str) {
+  return String(str)
+    .replace(/&/g,'&amp;')
+    .replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;')
+    .replace(/'/g,'&#39;');
+}
+</script>
+</body>
+</html>

@@ -8,11 +8,13 @@
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const LS_KEY_REPORTED    = 'cameraai_reported';
-const LS_KEY_PHOTO_HASHES = 'cameraai_photo_hashes'; // SHA-256 set to detect duplicate reports
-const ALERT_COOLDOWN_MS  = 120_000;  // 2 minutes per camera
-const POLICE_TTL_MS      = 5  * 60 * 60 * 1000; // 5 hours
-const MOBILE_CAM_TTL_MS  = 24 * 60 * 60 * 1000; // 24 hours
+const LS_KEY_REPORTED      = 'cameraai_reported';
+const LS_KEY_PHOTO_HASHES  = 'cameraai_photo_hashes'; // SHA-256 set to detect duplicate reports
+const LS_KEY_PENDING       = 'cameraai_pending_queue'; // local backup of unsubmitted reports
+const LS_KEY_COMPASS_ASKED = 'cameraai_compass_asked'; // persisted iOS compass permission flag
+const ALERT_COOLDOWN_MS    = 120_000;  // 2 minutes per camera
+const POLICE_TTL_MS        = 5  * 60 * 60 * 1000; // 5 hours
+const MOBILE_CAM_TTL_MS    = 24 * 60 * 60 * 1000; // 24 hours
 
 /**
  * Optional external camera feed URL.
@@ -72,7 +74,8 @@ let userMarker = null;          // L.marker with arrow divIcon
 let accuracyCircle = null;      // L.circle showing GPS accuracy radius
 let followUser = true;          // when true, map pans to track user position
 let compassHeading = null;      // degrees from deviceorientation (preferred over GPS heading)
-let compassPermissionAsked = false; // iOS permission requested at most once
+// compassPermissionAsked is persisted in localStorage (LS_KEY_COMPASS_ASKED) so the
+// iOS permission dialog is never re-shown after the user already answered it.
 
 // Settings (defaults, overridden from DOM)
 let settings = {
@@ -113,9 +116,6 @@ function initMap() {
 
   // Stop auto-follow when the user drags the map manually
   map.on('dragstart', () => { followUser = false; });
-
-  // Request compass permission on first map interaction (iOS gesture gate)
-  map.once('click', () => { requestCompassPermission(); });
 }
 
 /**
@@ -237,11 +237,14 @@ function initCompass() {
 
 /**
  * On iOS 13+ DeviceOrientationEvent requires explicit permission.
- * Call this once from a user-gesture handler; it's a no-op on other platforms.
+ * Call this ONLY from a dedicated "Enable Compass" button in settings.
+ * Uses a localStorage flag so the dialog is never shown more than once
+ * across page loads — if the user already answered, this is a silent no-op.
  */
 async function requestCompassPermission() {
-  if (compassPermissionAsked) return;
-  compassPermissionAsked = true;
+  // Check persisted flag — never re-ask if already answered
+  if (localStorage.getItem(LS_KEY_COMPASS_ASKED) === '1') return;
+  localStorage.setItem(LS_KEY_COMPASS_ASKED, '1');
 
   if (typeof DeviceOrientationEvent !== 'undefined' &&
       typeof DeviceOrientationEvent.requestPermission === 'function') {
@@ -249,15 +252,18 @@ async function requestCompassPermission() {
       const state = await DeviceOrientationEvent.requestPermission();
       if (state === 'granted') {
         initCompass();
+        showToast('מצפן הופעל ✅');
       } else {
+        showToast('גישה למצפן נדחתה');
         console.info('[CameraAI] Compass permission denied — using GPS heading');
       }
     } catch (err) {
       console.warn('[CameraAI] Compass permission error:', err);
+      showToast('שגיאה בהפעלת המצפן');
     }
   } else {
-    // Non-iOS: attach directly, no permission needed
-    initCompass();
+    // Non-iOS: initCompass() was already called at startup; this is a no-op
+    showToast('מצפן פעיל 🧭');
   }
 }
 
@@ -695,32 +701,27 @@ function reportCameraHere() {
 }
 
 /**
- * Verify a report photo before accepting the camera report.
+ * Verify a report photo and queue it for admin review.
  *
  * Checks performed:
  *   1. File must be non-empty.
  *   2. MIME type must start with "image/".
- *   3. SHA-256 hash of the file must not already exist in localStorage
- *      (prevents submitting the same photo twice).
+ *   3. SHA-256 hash must not already be in the submitted-hashes set
+ *      (prevents re-submitting the same photo).
  *
- * Hook point for backend / AI validation:
- *   Replace or extend the section marked TODO below to call your own
- *   endpoint for duplicate-detection, blur-detection, or AI classification.
- *   The function is async so awaiting a fetch() works directly.
+ * On pass: calls submitPendingCameraReport() — the camera is NOT added
+ * to allCameras or LS_KEY_REPORTED. It enters a pending queue and
+ * becomes live only after admin approval.
  *
  * @param {File} file  The image file selected by the user.
  */
 async function verifyReportPhoto(file) {
-  // Guard: empty input (user cancelled)
   if (!file) return;
 
-  // Guard: must be an image
   if (!file.type.startsWith('image/')) {
     showToast('יש לצלם תמונה של המצלמה 📷');
     return;
   }
-
-  // Guard: file must have content
   if (file.size === 0) {
     showToast('התמונה ריקה — נסה שוב');
     return;
@@ -729,14 +730,12 @@ async function verifyReportPhoto(file) {
   showToast('בודק תמונה...');
 
   try {
-    // Compute SHA-256 of the raw file bytes
     const buffer = await file.arrayBuffer();
     const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
     const hashHex = Array.from(new Uint8Array(hashBuffer))
       .map(b => b.toString(16).padStart(2, '0'))
       .join('');
 
-    // Check against known hashes
     let knownHashes = [];
     try { knownHashes = JSON.parse(localStorage.getItem(LS_KEY_PHOTO_HASHES) || '[]'); }
     catch { knownHashes = []; }
@@ -746,43 +745,100 @@ async function verifyReportPhoto(file) {
       return;
     }
 
-    // ── TODO: Backend / AI validation hook ────────────────────────────────
-    // Uncomment and adapt the block below to send the image for server-side
-    // duplicate detection, blur check, or AI camera classification:
-    //
-    // const formData = new FormData();
-    // formData.append('photo', file);
-    // formData.append('lat', currentPos.lat);
-    // formData.append('lng', currentPos.lng);
-    // const resp = await fetch('https://your-backend.example.com/api/verify', {
-    //   method: 'POST', body: formData
-    // });
-    // if (!resp.ok) { showToast('שגיאת שרת — נסה שוב'); return; }
-    // const { approved, reason } = await resp.json();
-    // if (!approved) { showToast(`דחיית דיווח: ${reason}`); return; }
-    // ── End of hook ───────────────────────────────────────────────────────
-
-    // All checks passed — persist the hash and add the camera
+    // Persist hash to prevent duplicate re-submission
     knownHashes.push(hashHex);
     localStorage.setItem(LS_KEY_PHOTO_HASHES, JSON.stringify(knownHashes));
 
-    const camera = {
-      id: Date.now(),
-      lat: currentPos.lat,
-      lng: currentPos.lng,
-      type: 'מצלמת משתמש',
-      description: 'דווח על ידי משתמש - ' + new Date().toLocaleDateString('he-IL'),
-      placeholder: false,
-      source: 'user-report',
-      verifiedAt: null
-    };
-
-    persistAndAddCamera(camera);
-    showToast('מצלמה דווחה בהצלחה! 📸');
+    // Hand off to the submission pipeline — does NOT touch the live map
+    await submitPendingCameraReport({
+      lat:       currentPos.lat,
+      lng:       currentPos.lng,
+      photoFile: file,
+      hashHex,
+      createdAt: new Date().toISOString()
+    });
 
   } catch (err) {
     console.error('[CameraAI] Photo verification error:', err);
     showToast('שגיאה בבדיקת התמונה');
+  }
+}
+
+/**
+ * Submit a camera report to the backend for admin review.
+ *
+ * The report is NOT added to the live map or LS_KEY_REPORTED.
+ * It enters a `pending` state until an admin approves it.
+ *
+ * Backend integration hook:
+ *   This function is wired to send a multipart POST to REPORT_ENDPOINT.
+ *   For Supabase: upload the photo to Storage, then INSERT into
+ *   `pending_reports` with status='pending'.
+ *   For Firebase: upload to Cloud Storage, then add a Firestore doc.
+ *   Set REPORT_ENDPOINT to your Edge Function / Cloud Function URL.
+ *   The server must return JSON: { ok: true, reportId: "..." }
+ *
+ * Local fallback:
+ *   If the network call fails (or REPORT_ENDPOINT is empty), the report
+ *   is saved to LS_KEY_PENDING so it can be retried later or reviewed
+ *   locally via admin.html.
+ *
+ * @param {{ lat: number, lng: number, photoFile: File, hashHex: string, createdAt: string }} report
+ */
+async function submitPendingCameraReport({ lat, lng, photoFile, hashHex, createdAt }) {
+  const reportMeta = {
+    id:        `rpt_${Date.now()}`,
+    lat, lng, hashHex, createdAt,
+    status:    'pending',
+    fileName:  photoFile.name,
+    fileSize:  photoFile.size,
+    fileType:  photoFile.type
+  };
+
+  // ── Backend / DB hook ──────────────────────────────────────────────────────
+  // Replace REPORT_ENDPOINT with your Supabase Edge Function or Firebase
+  // Cloud Function URL. Leave empty to skip the network call and use local
+  // fallback only.
+  //
+  // Example Supabase Edge Function:
+  //   const REPORT_ENDPOINT = 'https://xyz.supabase.co/functions/v1/submit-report';
+  //
+  // Example Firebase Cloud Function:
+  //   const REPORT_ENDPOINT = 'https://us-central1-your-app.cloudfunctions.net/submitReport';
+  const REPORT_ENDPOINT = ''; // ← set your endpoint here
+
+  if (REPORT_ENDPOINT) {
+    try {
+      const form = new FormData();
+      form.append('photo',     photoFile);
+      form.append('lat',       String(lat));
+      form.append('lng',       String(lng));
+      form.append('hashHex',   hashHex);
+      form.append('createdAt', createdAt);
+
+      const resp = await fetch(REPORT_ENDPOINT, { method: 'POST', body: form });
+      if (resp.ok) {
+        const data = await resp.json();
+        console.info('[CameraAI] Report submitted:', data.reportId);
+        showToast('הדיווח נשלח לבדיקה! 📸✅');
+        return; // success — no need for local backup
+      }
+      console.warn('[CameraAI] Server rejected report:', resp.status);
+    } catch (netErr) {
+      console.warn('[CameraAI] Network error during report submission:', netErr);
+    }
+  }
+
+  // Local fallback — save metadata to pending queue (photo bytes not persisted,
+  // only metadata; full image is not feasible in localStorage due to size limits)
+  try {
+    const queue = JSON.parse(localStorage.getItem(LS_KEY_PENDING) || '[]');
+    queue.push(reportMeta);
+    localStorage.setItem(LS_KEY_PENDING, JSON.stringify(queue));
+    showToast('הדיווח נשמר מקומית לבדיקה 📋');
+  } catch (err) {
+    console.error('[CameraAI] Could not save to pending queue:', err);
+    showToast('שגיאה בשמירת הדיווח');
   }
 }
 
@@ -946,9 +1002,8 @@ function bindUI() {
   document.getElementById('btn-close-drawer').addEventListener('click', closeDrawer);
   document.getElementById('drawer-overlay').addEventListener('click', closeDrawer);
 
-  // Center on me — also re-enables auto-follow and requests compass permission on iOS
+  // Center on me — re-enables auto-follow
   document.getElementById('btn-center').addEventListener('click', async () => {
-    await requestCompassPermission();
     if (!currentPos) { showToast('ממתין לאות GPS...'); return; }
     followUser = true;
     map.flyTo([currentPos.lat, currentPos.lng], 16, { duration: 1 });
@@ -1015,6 +1070,11 @@ function bindUI() {
       { type: 'מצלמת מהירות', description: 'בדיקת קול' },
       150
     );
+  });
+
+  // Enable compass (iOS only needs this; non-iOS is automatic)
+  document.getElementById('btn-enable-compass').addEventListener('click', () => {
+    requestCompassPermission();
   });
 
   // Export
