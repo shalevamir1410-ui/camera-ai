@@ -338,36 +338,36 @@
   <img id="lightbox-img" src="" alt="תמונת מצלמה מוגדלת" />
 </div>
 
+<!-- Supabase credentials -->
+<script src="supabase-config.js"></script>
+
 <script>
 'use strict';
 
 // ── Configuration ────────────────────────────────────────────────────────────
 //
-// ADMIN_ENDPOINT: URL of your backend admin API.
+// Supabase REST API is used directly — no edge functions needed.
+// SUPABASE_URL and SUPABASE_ANON_KEY come from supabase-config.js.
 //
-// Expected GET  → returns JSON array of pending reports:
-//   [{ id, lat, lng, hashHex, createdAt, status, photoUrl? }, ...]
+// pending_reports table schema expected:
+//   id (text PK), lat (float8), lng (float8), hash_hex (text),
+//   created_at (timestamptz), status (text: 'pending'|'approved'|'rejected'),
+//   file_name (text), file_size (int8), file_type (text), photo_url (text)
 //
-// Expected POST → approve or reject a single report:
-//   body: { reportId, action: 'approve'|'reject' }
-//   response: { ok: true }
-//   On 'approve': backend moves record to `approved_cameras` table and
-//   returns its new camera_id; this id is then added to the live feed.
+// RLS policies needed:
+//   SELECT: anon can read own rows (or all rows for admin — use service_role
+//           key in a server-side function for real admin auth)
+//   INSERT: anon can insert with status='pending'
+//   UPDATE: restrict to service_role / authenticated admin only
 //
-// Set to '' to use local-only mode (localStorage queue).
-const ADMIN_ENDPOINT = ''; // ← e.g. 'https://xyz.supabase.co/functions/v1/admin-reports'
+// PIN verification: client-side SHA-256 hash comparison (no server round-trip).
+// IMPORTANT: for production, verify the PIN server-side via a Supabase Edge
+// Function that uses the service_role key, never expose service_role here.
 
-// PIN verification endpoint (optional).
-// Expected POST: { pin: string } → { ok: boolean }
-// If empty, PIN is verified client-side against ADMIN_PIN_HASH (SHA-256 hex).
-// IMPORTANT: never ship a real secret in plain text. Use the hash approach
-// below or, better, verify server-side via ADMIN_ENDPOINT_AUTH.
-const ADMIN_ENDPOINT_AUTH = ''; // ← e.g. 'https://xyz.supabase.co/functions/v1/admin-auth'
-
-// Client-side PIN hash fallback (used only when ADMIN_ENDPOINT_AUTH is empty).
-// Generate: crypto.subtle.digest('SHA-256', new TextEncoder().encode('your-pin'))
-//           then convert to hex.
-// Default below = SHA-256 of '1234' — CHANGE THIS before deploying.
+// Client-side PIN hash fallback.
+// Default = SHA-256 of '1234' — CHANGE THIS before deploying.
+// Generate your own: crypto.subtle.digest('SHA-256', new TextEncoder().encode('your-pin'))
+//   then convert Uint8Array to hex.
 const ADMIN_PIN_HASH = '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4';
 
 const LS_KEY_PENDING  = 'cameraai_pending_queue';
@@ -375,6 +375,18 @@ const LS_KEY_REPORTED = 'cameraai_reported';
 
 // Session token stored in memory only (clears on page close)
 let _sessionValid = false;
+
+// ── Supabase REST helpers ─────────────────────────────────────────────────────
+
+function sbHeaders(extras = {}) {
+  return {
+    'apikey':        SUPABASE_ANON_KEY,
+    'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+    'Content-Type':  'application/json',
+    'Prefer':        'return=representation',
+    ...extras
+  };
+}
 
 // ── Login ────────────────────────────────────────────────────────────────────
 
@@ -390,30 +402,12 @@ async function attemptLogin() {
 
   if (!pin) { errEl.textContent = 'נא להזין קוד גישה'; return; }
 
-  let ok = false;
-
-  if (ADMIN_ENDPOINT_AUTH) {
-    // Server-side verification
-    try {
-      const resp = await fetch(ADMIN_ENDPOINT_AUTH, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin })
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        ok = data.ok === true;
-      }
-    } catch (err) {
-      errEl.textContent = 'שגיאת רשת — נסה שוב';
-      return;
-    }
-  } else {
-    // Client-side hash comparison (fallback)
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pin));
-    const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
-    ok = (hex === ADMIN_PIN_HASH);
-  }
+  // Client-side SHA-256 hash comparison.
+  // For production: replace with a Supabase Edge Function that accepts the PIN
+  // and verifies it using the service_role key — never put service_role here.
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pin));
+  const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
+  const ok  = (hex === ADMIN_PIN_HASH);
 
   if (ok) {
     _sessionValid = true;
@@ -437,22 +431,37 @@ document.getElementById('btn-logout').addEventListener('click', () => {
 
 async function loadReports() {
   let reports = [];
+  let fromSupabase = false;
 
-  if (ADMIN_ENDPOINT) {
-    // Fetch from backend
-    try {
-      const resp = await fetch(ADMIN_ENDPOINT, { credentials: 'include' });
-      if (resp.ok) {
-        reports = await resp.json();
-        document.getElementById('local-mode-notice').style.display = 'none';
-      }
-    } catch (err) {
-      console.warn('[Admin] Backend unreachable, falling back to localStorage', err);
+  // Try Supabase REST first — select all rows ordered newest first
+  try {
+    const url = `${SUPABASE_URL}/rest/v1/pending_reports?order=created_at.desc`;
+    const resp = await fetch(url, { headers: sbHeaders() });
+    if (resp.ok) {
+      const rows = await resp.json();
+      // Normalise column names (Supabase uses snake_case) to camelCase
+      reports = rows.map(r => ({
+        id:           r.id,
+        lat:          r.lat,
+        lng:          r.lng,
+        hashHex:      r.hash_hex,
+        createdAt:    r.created_at,
+        status:       r.status,
+        fileName:     r.file_name,
+        fileSize:     r.file_size,
+        fileType:     r.file_type,
+        photoUrl:     r.photo_url || null,
+        photoPreview: null  // server rows never carry a local preview
+      }));
+      fromSupabase = true;
+      document.getElementById('local-mode-notice').style.display = 'none';
     }
+  } catch (err) {
+    console.warn('[Admin] Supabase unreachable, falling back to localStorage', err);
   }
 
-  // Local fallback / merge with backend
-  if (reports.length === 0) {
+  // Local fallback — show localStorage queue if Supabase was unreachable
+  if (!fromSupabase) {
     try {
       reports = JSON.parse(localStorage.getItem(LS_KEY_PENDING) || '[]');
     } catch { reports = []; }
@@ -515,7 +524,7 @@ function renderReports(reports) {
           </a>
         </div>
         <div class="report-time">🕐 ${date}</div>
-        <div class="report-hash" title="${escHtml(r.hashHex)}">SHA-256: ${escHtml(r.hashHex)}</div>
+        <div class="report-hash" title="${escHtml(r.hashHex)}">SHA-256: ${escHtml(r.hashHex || '')}</div>
         <span class="report-status ${r.status}">${statusLabel}</span>
         ${photoHtml}
       </div>
@@ -529,59 +538,57 @@ function renderReports(reports) {
 async function handleAction(reportId, action) {
   if (!_sessionValid) return;
 
-  if (ADMIN_ENDPOINT) {
-    try {
-      const resp = await fetch(ADMIN_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ reportId, action })
-      });
+  const newStatus = action === 'approve' ? 'approved' : 'rejected';
 
-      if (!resp.ok) {
-        alert('שגיאת שרת: ' + resp.status);
-        return;
-      }
-
-      // If backend approves a camera, it should return the new camera object
-      // so we can add it to the live approved feed:
-      //
-      // const { camera } = await resp.json();
-      // addApprovedCamera(camera);  // wire to your live update mechanism
-
-    } catch (err) {
-      alert('שגיאת רשת בעת שמירה');
-      return;
+  // Try Supabase PATCH first
+  let supabaseOk = false;
+  try {
+    const url = `${SUPABASE_URL}/rest/v1/pending_reports?id=eq.${encodeURIComponent(reportId)}`;
+    const resp = await fetch(url, {
+      method:  'PATCH',
+      headers: sbHeaders({ 'Prefer': 'return=minimal' }),
+      body:    JSON.stringify({ status: newStatus })
+    });
+    if (resp.ok || resp.status === 204) {
+      supabaseOk = true;
+    } else {
+      console.warn('[Admin] Supabase PATCH failed:', resp.status);
     }
-  } else {
-    // Local-only mode: update status in localStorage
+  } catch (err) {
+    console.warn('[Admin] Supabase unreachable during action:', err);
+  }
+
+  if (!supabaseOk) {
+    // Local-only fallback: update localStorage queue
     try {
       const queue = JSON.parse(localStorage.getItem(LS_KEY_PENDING) || '[]');
       const idx = queue.findIndex(r => r.id === reportId);
-      if (idx === -1) return;
-      queue[idx].status = action === 'approve' ? 'approved' : 'rejected';
+      if (idx !== -1) {
+        queue[idx].status = newStatus;
 
-      // On approval (local mode): add to the live cameras localStorage
-      if (action === 'approve') {
-        const r = queue[idx];
-        const camera = {
-          id:          Date.now(),
-          lat:         r.lat,
-          lng:         r.lng,
-          type:        'מצלמת משתמש',
-          description: `אושר ע"י מנהל — ${new Date().toLocaleDateString('he-IL')}`,
-          placeholder: false,
-          source:      'admin-approved',
-          verifiedAt:  new Date().toISOString()
-        };
-        const reported = JSON.parse(localStorage.getItem(LS_KEY_REPORTED) || '[]');
-        reported.push(camera);
-        localStorage.setItem(LS_KEY_REPORTED, JSON.stringify(reported));
+        // On approval in local mode: also push to live cameras list
+        if (action === 'approve') {
+          const r = queue[idx];
+          const camera = {
+            id:          Date.now(),
+            lat:         r.lat,
+            lng:         r.lng,
+            type:        'מצלמת משתמש',
+            description: `אושר ע"י מנהל — ${new Date().toLocaleDateString('he-IL')}`,
+            placeholder: false,
+            source:      'admin-approved',
+            verifiedAt:  new Date().toISOString()
+          };
+          const reported = JSON.parse(localStorage.getItem(LS_KEY_REPORTED) || '[]');
+          reported.push(camera);
+          localStorage.setItem(LS_KEY_REPORTED, JSON.stringify(reported));
+        }
+
+        localStorage.setItem(LS_KEY_PENDING, JSON.stringify(queue));
       }
-
-      localStorage.setItem(LS_KEY_PENDING, JSON.stringify(queue));
     } catch (err) {
       console.error('[Admin] localStorage update failed:', err);
+      alert('שגיאה בשמירת הפעולה');
       return;
     }
   }
@@ -590,9 +597,9 @@ async function handleAction(reportId, action) {
   const card = document.getElementById('card-' + reportId);
   if (card) {
     card.classList.remove('pending', 'approved', 'rejected');
-    card.classList.add(action === 'approve' ? 'approved' : 'rejected');
-    card.querySelector('.report-status').className = `report-status ${action === 'approve' ? 'approved' : 'rejected'}`;
-    card.querySelector('.report-status').textContent = action === 'approve' ? 'אושר' : 'נדחה';
+    card.classList.add(newStatus);
+    card.querySelector('.report-status').className = `report-status ${newStatus}`;
+    card.querySelector('.report-status').textContent = newStatus === 'approved' ? 'אושר' : 'נדחה';
     const actionsEl = card.querySelector('.report-actions');
     if (actionsEl) actionsEl.innerHTML = '';
   }

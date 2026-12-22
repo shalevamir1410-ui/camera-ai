@@ -381,11 +381,45 @@ async function loadAllCameras() {
   pruneExpiredCameras();
   const reported = loadReportedFromStorage();
 
-  // Merge: seed → external (by id, external wins on conflict) → reported
+  // 4. Supabase approved cameras (fail-silent — no credentials needed, anon SELECT)
+  let approvedCameras = [];
+  if (typeof SUPABASE_URL !== 'undefined' && SUPABASE_URL &&
+      typeof SUPABASE_ANON_KEY !== 'undefined' && SUPABASE_ANON_KEY) {
+    try {
+      const url  = `${SUPABASE_URL}/rest/v1/pending_reports?status=eq.approved&select=id,lat,lng,created_at,photo_url`;
+      const resp = await fetch(url, {
+        headers: {
+          'apikey':        SUPABASE_ANON_KEY,
+          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+        }
+      });
+      if (resp.ok) {
+        const rows = await resp.json();
+        approvedCameras = rows.map(r => ({
+          id:         r.id,
+          lat:        r.lat,
+          lng:        r.lng,
+          type:       'מצלמת משתמש',
+          description:`אושר ע"י מנהל — ${new Date(r.created_at).toLocaleDateString('he-IL')}`,
+          placeholder: false,
+          source:     'supabase-approved',
+          verifiedAt: r.created_at,
+          photoUrl:   r.photo_url || null
+        }));
+        console.info(`[CameraAI] Supabase approved: ${approvedCameras.length} cameras`);
+      }
+    } catch (err) {
+      console.warn('[CameraAI] Supabase approved feed unavailable:', err);
+    }
+  }
+
+  // Merge: seed → external → Supabase approved → reported
+  // Later sources override earlier ones for the same id.
   const byId = new Map();
   seedCameras.forEach(c => byId.set(c.id, c));
-  externalCameras.forEach(c => byId.set(c.id, c)); // external overrides seed for same id
-  reported.forEach(c => byId.set(c.id, c));         // user reports always win
+  externalCameras.forEach(c => byId.set(c.id, c));
+  approvedCameras.forEach(c => byId.set(c.id, c));
+  reported.forEach(c => byId.set(c.id, c));         // local reports always win
 
   allCameras = Array.from(byId.values());
   allCameras.forEach(addCameraMarker);
@@ -800,83 +834,115 @@ function compressPhotoToDataURL(file, maxWidth = 640, quality = 0.65) {
 }
 
 /**
- * Submit a camera report to the backend for admin review.
+ * Submit a camera report to Supabase for admin review.
  *
- * The report is NOT added to the live map or LS_KEY_REPORTED.
- * It enters a `pending` state until an admin approves it.
+ * Flow:
+ *   1. Upload photoFile to the `report-photos` Storage bucket.
+ *      Path: reports/{reportId}/{filename}
+ *      Returns a public URL stored in `photo_url`.
+ *   2. INSERT a row into `pending_reports` with status='pending'.
  *
- * Backend integration hook:
- *   Set REPORT_ENDPOINT to your Edge Function / Cloud Function URL.
- *   For Supabase: upload the photo to Storage, then INSERT into
- *   `pending_reports` with status='pending'.
- *   For Firebase: upload to Cloud Storage, then add a Firestore doc.
- *   The server must return JSON: { ok: true, reportId: "..." }
+ * Local fallback (network error or missing config):
+ *   Saves metadata + canvas-compressed preview to LS_KEY_PENDING.
  *
- *   Storage upload hook (inside the REPORT_ENDPOINT branch below):
- *   - Supabase Storage: supabase.storage.from('reports').upload(path, photoFile)
- *   - Firebase Storage: ref(storage, path) → uploadBytes() → getDownloadURL()
- *   Store the resulting public URL as photoUrl in the pending_reports record.
- *
- * Local fallback:
- *   If the network call fails (or REPORT_ENDPOINT is empty), the report
- *   metadata is saved to LS_KEY_PENDING.  A canvas-compressed JPEG preview
- *   (≤640px wide, quality 0.65) is attached as `photoPreview` (Data URL) so
- *   admin.html can show a thumbnail.  If the preview would exceed localStorage
- *   quota it is silently omitted — the metadata is always saved.
+ * Required Supabase setup:
+ *   - Storage bucket `report-photos` with public read policy
+ *   - Table `pending_reports` with RLS allowing anon INSERT
+ *     Columns: id text, lat float8, lng float8, hash_hex text,
+ *              created_at timestamptz, status text, file_name text,
+ *              file_size int8, file_type text, photo_url text
  *
  * @param {{ lat: number, lng: number, photoFile: File, hashHex: string, createdAt: string }} report
  */
 async function submitPendingCameraReport({ lat, lng, photoFile, hashHex, createdAt }) {
+  const reportId = `rpt_${Date.now()}`;
   const reportMeta = {
-    id:        `rpt_${Date.now()}`,
+    id:           reportId,
     lat, lng, hashHex, createdAt,
-    status:    'pending',
-    fileName:  photoFile.name,
-    fileSize:  photoFile.size,
-    fileType:  photoFile.type,
-    photoUrl:  null,      // filled by backend on success
-    photoPreview: null    // filled locally by canvas compression (fallback only)
+    status:       'pending',
+    fileName:     photoFile.name,
+    fileSize:     photoFile.size,
+    fileType:     photoFile.type,
+    photoUrl:     null,
+    photoPreview: null
   };
 
-  // ── Backend / DB hook ──────────────────────────────────────────────────────
-  // Set REPORT_ENDPOINT to your Supabase Edge Function or Firebase Cloud
-  // Function URL.  Leave empty to skip the network call and use local fallback.
-  //
-  // Example Supabase Edge Function:
-  //   const REPORT_ENDPOINT = 'https://xyz.supabase.co/functions/v1/submit-report';
-  //
-  // Example Firebase Cloud Function:
-  //   const REPORT_ENDPOINT = 'https://us-central1-your-app.cloudfunctions.net/submitReport';
-  const REPORT_ENDPOINT = ''; // ← set your endpoint here
+  // Guard: SUPABASE_URL / SUPABASE_ANON_KEY come from supabase-config.js.
+  // If the script tag was missing or the project is unreachable, fall through
+  // to the local fallback below.
+  const supabaseReady = (
+    typeof SUPABASE_URL      !== 'undefined' && SUPABASE_URL &&
+    typeof SUPABASE_ANON_KEY !== 'undefined' && SUPABASE_ANON_KEY
+  );
 
-  if (REPORT_ENDPOINT) {
+  if (supabaseReady) {
     try {
-      const form = new FormData();
-      form.append('photo',     photoFile);
-      form.append('lat',       String(lat));
-      form.append('lng',       String(lng));
-      form.append('hashHex',   hashHex);
-      form.append('createdAt', createdAt);
+      // ── 1. Upload photo to Storage ────────────────────────────────────────
+      const storagePath = `reports/${reportId}/${photoFile.name}`;
+      const uploadUrl   = `${SUPABASE_URL}/storage/v1/object/report-photos/${storagePath}`;
 
-      const resp = await fetch(REPORT_ENDPOINT, { method: 'POST', body: form });
-      if (resp.ok) {
-        const data = await resp.json();
-        console.info('[CameraAI] Report submitted:', data.reportId);
-        // If the server also uploaded the photo to Storage and returned a URL,
-        // it will come back as data.photoUrl — store it for reference.
-        // reportMeta.photoUrl = data.photoUrl || null;
-        showToast('הדיווח נשלח לבדיקה! 📸✅');
-        return; // success — no need for local backup
+      const uploadResp = await fetch(uploadUrl, {
+        method:  'POST',
+        headers: {
+          'apikey':        SUPABASE_ANON_KEY,
+          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+          'Content-Type':  photoFile.type,
+          'x-upsert':      'false'
+        },
+        body: photoFile
+      });
+
+      let photoUrl = null;
+      if (uploadResp.ok) {
+        // Build the public URL for the uploaded object
+        photoUrl = `${SUPABASE_URL}/storage/v1/object/public/report-photos/${storagePath}`;
+        reportMeta.photoUrl = photoUrl;
+      } else {
+        const errText = await uploadResp.text().catch(() => uploadResp.status);
+        console.warn('[CameraAI] Storage upload failed:', errText);
+        // Continue anyway — we can still insert the row without a photo URL
       }
-      console.warn('[CameraAI] Server rejected report:', resp.status);
+
+      // ── 2. INSERT row into pending_reports ────────────────────────────────
+      const insertUrl  = `${SUPABASE_URL}/rest/v1/pending_reports`;
+      const insertResp = await fetch(insertUrl, {
+        method:  'POST',
+        headers: {
+          'apikey':        SUPABASE_ANON_KEY,
+          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+          'Content-Type':  'application/json',
+          'Prefer':        'return=minimal'
+        },
+        body: JSON.stringify({
+          id:         reportId,
+          lat,
+          lng,
+          hash_hex:   hashHex,
+          created_at: createdAt,
+          status:     'pending',
+          file_name:  photoFile.name,
+          file_size:  photoFile.size,
+          file_type:  photoFile.type,
+          photo_url:  photoUrl
+        })
+      });
+
+      if (insertResp.ok || insertResp.status === 201) {
+        console.info('[CameraAI] Report submitted to Supabase:', reportId);
+        showToast('הדיווח נשלח לבדיקה! 📸✅');
+        return; // success — skip local fallback
+      }
+
+      const insertErr = await insertResp.text().catch(() => insertResp.status);
+      console.warn('[CameraAI] pending_reports INSERT failed:', insertErr);
+
     } catch (netErr) {
-      console.warn('[CameraAI] Network error during report submission:', netErr);
+      console.warn('[CameraAI] Supabase unreachable:', netErr);
     }
   }
 
   // ── Local fallback ─────────────────────────────────────────────────────────
-  // Compress the photo to a small JPEG Data URL for preview in admin.html.
-  // Wrapped separately so a quota error never blocks saving the metadata.
+  // Compress the photo for a preview thumbnail in admin.html.
   try {
     const preview = await compressPhotoToDataURL(photoFile, 640, 0.65);
     if (preview) reportMeta.photoPreview = preview;
@@ -890,7 +956,6 @@ async function submitPendingCameraReport({ lat, lng, photoFile, hashHex, created
     localStorage.setItem(LS_KEY_PENDING, JSON.stringify(queue));
     showToast('הדיווח נשמר מקומית לבדיקה 📋');
   } catch (quotaErr) {
-    // localStorage quota exceeded — retry without the preview
     console.warn('[CameraAI] Quota hit with preview, retrying without it:', quotaErr);
     try {
       reportMeta.photoPreview = null;

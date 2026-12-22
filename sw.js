@@ -1,10 +1,11 @@
 // CameraAI Service Worker - cache-first strategy
-const CACHE_NAME = 'cameraai-v6';
+const CACHE_NAME = 'cameraai-v7';
 const CACHE_URLS = [
   '/',
   '/index.html',
   '/admin.html',
   '/app.js',
+  '/supabase-config.js',
   '/style.css',
   '/cameras.json',
   '/manifest.json'
