@@ -388,10 +388,7 @@ async function loadAllCameras() {
     try {
       const url  = `${SUPABASE_URL}/rest/v1/pending_reports?status=eq.approved&select=id,lat,lng,created_at,photo_url`;
       const resp = await fetch(url, {
-        headers: {
-          'apikey':        SUPABASE_ANON_KEY,
-          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
-        }
+        headers: sbAuthHeaders()
       });
       if (resp.ok) {
         const rows = await resp.json();
@@ -883,12 +880,10 @@ async function submitPendingCameraReport({ lat, lng, photoFile, hashHex, created
 
       const uploadResp = await fetch(uploadUrl, {
         method:  'POST',
-        headers: {
-          'apikey':        SUPABASE_ANON_KEY,
-          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-          'Content-Type':  photoFile.type,
-          'x-upsert':      'false'
-        },
+        headers: sbAuthHeaders({
+          'Content-Type': photoFile.type,
+          'x-upsert':     'false'
+        }),
         body: photoFile
       });
 
@@ -907,12 +902,10 @@ async function submitPendingCameraReport({ lat, lng, photoFile, hashHex, created
       const insertUrl  = `${SUPABASE_URL}/rest/v1/pending_reports`;
       const insertResp = await fetch(insertUrl, {
         method:  'POST',
-        headers: {
-          'apikey':        SUPABASE_ANON_KEY,
-          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-          'Content-Type':  'application/json',
-          'Prefer':        'return=minimal'
-        },
+        headers: sbAuthHeaders({
+          'Content-Type': 'application/json',
+          'Prefer':       'return=minimal'
+        }),
         body: JSON.stringify({
           id:         reportId,
           lat,

@@ -379,13 +379,12 @@ let _sessionValid = false;
 // ── Supabase REST helpers ─────────────────────────────────────────────────────
 
 function sbHeaders(extras = {}) {
-  return {
-    'apikey':        SUPABASE_ANON_KEY,
-    'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-    'Content-Type':  'application/json',
-    'Prefer':        'return=representation',
+  // Delegates to sbAuthHeaders() from supabase-config.js which applies the
+  // correct rule: apikey always, Authorization only for real JWT tokens.
+  return sbAuthHeaders({
+    'Content-Type': 'application/json',
     ...extras
-  };
+  });
 }
 
 // ── Login ────────────────────────────────────────────────────────────────────
