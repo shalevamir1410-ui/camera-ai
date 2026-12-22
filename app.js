@@ -1,0 +1,628 @@
+/**
+ * CameraAI — app.js
+ * Hebrew speed-camera alert PWA for Israeli drivers.
+ * No frameworks. Pure Leaflet + Web APIs.
+ */
+
+'use strict';
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+
+const LS_KEY_REPORTED = 'cameraai_reported';
+const ALERT_COOLDOWN_MS = 120_000; // 2 minutes per camera
+
+/** Voice presets with Hebrew phrases. {dist} replaced at runtime. */
+const VOICE_PRESETS = {
+  calm: {
+    pitch: 1.0,
+    rate: 0.9,
+    phrases: [
+      'שימו לב, מצלמה לפניכם',
+      'מצלמת מהירות בעוד {dist} מטר',
+      'האטו מהירות'
+    ]
+  },
+  police: {
+    pitch: 0.8,
+    rate: 1.0,
+    phrases: [
+      'עצור! מצלמה קדימה',
+      'מצלמת מהירות בעוד {dist} מטר, האט מיד',
+      'בדוק מהירות!'
+    ]
+  },
+  hype: {
+    pitch: 1.3,
+    rate: 1.2,
+    phrases: [
+      'יו! מצלמה! האט האט האט!',
+      'מצלמה בעוד {dist} מטר בראאא',
+      'שמור על עצמך אחי!'
+    ]
+  }
+};
+
+// ─── State ────────────────────────────────────────────────────────────────────
+
+let map;                        // Leaflet map instance
+let allCameras = [];            // merged seed + reported cameras
+let markers = new Map();        // cameraId → Leaflet marker
+let currentPos = null;          // { lat, lng, speed (km/h), accuracy }
+let alertCooldowns = new Map(); // cameraId → Date.now() of last alert
+let wakeLock = null;            // WakeLockSentinel
+let wakeLockEnabled = false;    // user toggle state
+let deferredInstallPrompt = null; // PWA install prompt event
+let audioCtx = null;            // Web Audio context (lazy)
+
+// Settings (defaults, overridden from DOM)
+let settings = {
+  voicePreset: 'calm',       // calm | police | hype
+  alertDistance: 200,        // metres
+  dynamicDistance: true      // adjust by speed
+};
+
+// ─── Initialisation ───────────────────────────────────────────────────────────
+
+document.addEventListener('DOMContentLoaded', () => {
+  initMap();
+  loadAllCameras();
+  initGPS();
+  bindUI();
+  registerServiceWorker();
+});
+
+// ─── Map ──────────────────────────────────────────────────────────────────────
+
+function initMap() {
+  map = L.map('map', {
+    center: [31.5, 34.9],
+    zoom: 8,
+    zoomControl: true,
+    attributionControl: true
+  });
+
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    maxZoom: 19
+  }).addTo(map);
+}
+
+/**
+ * Returns a Leaflet divIcon with a teardrop SVG pin in the given colour.
+ * @param {string} color  CSS colour string
+ */
+function makeMarkerIcon(color) {
+  return L.divIcon({
+    className: '',
+    html: `<svg width="24" height="36" viewBox="0 0 24 36" xmlns="http://www.w3.org/2000/svg">
+      <path d="M12 0C5.4 0 0 5.4 0 12c0 9 12 24 12 24s12-15 12-24C24 5.4 18.6 0 12 0z"
+            fill="${color}" stroke="white" stroke-width="1.5"/>
+      <circle cx="12" cy="12" r="5" fill="white"/>
+    </svg>`,
+    iconSize: [24, 36],
+    iconAnchor: [12, 36],
+    popupAnchor: [0, -36]
+  });
+}
+
+/** Colour a marker based on its distance from current position (metres). */
+function colorForDistance(distMetres) {
+  if (distMetres === null || distMetres === undefined) return '#e94560'; // unknown → red
+  if (distMetres <= 200)  return '#e94560'; // red — close
+  if (distMetres <= 500)  return '#f39c12'; // yellow — medium
+  return '#2ecc71';                          // green — far
+}
+
+// ─── Camera Loading ───────────────────────────────────────────────────────────
+
+async function loadAllCameras() {
+  let seedCameras = [];
+  try {
+    const res = await fetch('./cameras.json');
+    seedCameras = await res.json();
+  } catch (err) {
+    console.warn('[CameraAI] Could not load cameras.json:', err);
+  }
+
+  const reported = loadReportedFromStorage();
+  allCameras = [...seedCameras, ...reported];
+
+  allCameras.forEach(addCameraMarker);
+}
+
+function loadReportedFromStorage() {
+  try {
+    return JSON.parse(localStorage.getItem(LS_KEY_REPORTED) || '[]');
+  } catch {
+    return [];
+  }
+}
+
+function saveReportedToStorage(reported) {
+  localStorage.setItem(LS_KEY_REPORTED, JSON.stringify(reported));
+}
+
+/** Add a single camera to the map (or update its marker colour). */
+function addCameraMarker(camera) {
+  const dist = currentPos
+    ? haversineMetres(currentPos.lat, currentPos.lng, camera.lat, camera.lng)
+    : null;
+
+  const icon = makeMarkerIcon(colorForDistance(dist));
+  const marker = L.marker([camera.lat, camera.lng], { icon });
+
+  marker.bindPopup(() => buildPopupContent(camera, dist));
+  marker.addTo(map);
+  markers.set(camera.id, { marker, camera });
+}
+
+function buildPopupContent(camera, distMetres) {
+  const distStr = distMetres !== null
+    ? `<div class="popup-dist">📍 ${Math.round(distMetres)} מטר ממך</div>`
+    : '';
+  const sourceTag = camera.placeholder ? '' : ' 🟡 <small>(משתמש)</small>';
+  return `<div class="popup-type">${camera.type}${sourceTag}</div>
+          <div class="popup-desc">${camera.description}</div>
+          ${distStr}`;
+}
+
+// ─── GPS Tracking ─────────────────────────────────────────────────────────────
+
+function initGPS() {
+  if (!('geolocation' in navigator)) {
+    updateStatusBar(null);
+    showToast('GPS אינו זמין בדפדפן זה');
+    return;
+  }
+
+  navigator.geolocation.watchPosition(
+    onGPSUpdate,
+    onGPSError,
+    { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+  );
+}
+
+function onGPSUpdate(pos) {
+  const { latitude: lat, longitude: lng, accuracy, speed } = pos.coords;
+  // Geolocation API speed is m/s; convert to km/h
+  const speedKmh = (speed !== null && speed >= 0) ? speed * 3.6 : 0;
+
+  currentPos = { lat, lng, speed: speedKmh, accuracy };
+
+  updateStatusBar(currentPos);
+  updateMarkerColors();
+  checkAlerts();
+}
+
+function onGPSError(err) {
+  console.warn('[CameraAI] GPS error:', err.message);
+  document.getElementById('gps-status').textContent = 'GPS לא זמין';
+  document.getElementById('gps-status').classList.remove('active');
+}
+
+function updateStatusBar(pos) {
+  const el = document.getElementById('gps-status');
+  const speedEl = document.getElementById('speed-display');
+  const coordsEl = document.getElementById('coords-display');
+  const accEl = document.getElementById('accuracy-display');
+
+  if (!pos) {
+    el.textContent = '⌛ ממתין ל-GPS...';
+    return;
+  }
+
+  el.textContent = '📡 GPS פעיל';
+  el.classList.add('active');
+  speedEl.textContent = `${Math.round(pos.speed)} קמ"ש`;
+  coordsEl.textContent = `${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}`;
+  accEl.textContent = `±${Math.round(pos.accuracy)}מ'`;
+}
+
+/** Re-colour every marker based on current position. */
+function updateMarkerColors() {
+  if (!currentPos) return;
+  markers.forEach(({ marker, camera }) => {
+    const dist = haversineMetres(currentPos.lat, currentPos.lng, camera.lat, camera.lng);
+    const icon = makeMarkerIcon(colorForDistance(dist));
+    marker.setIcon(icon);
+
+    // Keep popup content fresh when open
+    if (marker.isPopupOpen()) {
+      marker.setPopupContent(buildPopupContent(camera, dist));
+    }
+  });
+}
+
+// ─── Alert System ─────────────────────────────────────────────────────────────
+
+function effectiveAlertDistance() {
+  if (!settings.dynamicDistance || !currentPos) return settings.alertDistance;
+  const spd = currentPos.speed;
+  if (spd > 90) return 300;
+  if (spd > 60) return 250;
+  return settings.alertDistance;
+}
+
+function checkAlerts() {
+  if (!currentPos) return;
+  const threshold = effectiveAlertDistance();
+  const now = Date.now();
+
+  allCameras.forEach((camera) => {
+    const dist = haversineMetres(currentPos.lat, currentPos.lng, camera.lat, camera.lng);
+    if (dist > threshold) return;
+
+    // Cooldown check
+    const lastAlert = alertCooldowns.get(camera.id) || 0;
+    if (now - lastAlert < ALERT_COOLDOWN_MS) return;
+
+    alertCooldowns.set(camera.id, now);
+    triggerAlert(camera, dist);
+  });
+}
+
+function triggerAlert(camera, distMetres) {
+  showAlertOverlay(camera, distMetres);
+  speakAlert(camera, distMetres);
+}
+
+// ─── Alert Overlay ────────────────────────────────────────────────────────────
+
+function showAlertOverlay(camera, distMetres) {
+  const overlay = document.getElementById('alert-overlay');
+  document.getElementById('alert-title').textContent = camera.type;
+  document.getElementById('alert-body').textContent =
+    `${camera.description}\n${Math.round(distMetres)} מטר ממך`;
+  overlay.classList.add('active');
+
+  // Auto-dismiss after 8 seconds
+  setTimeout(() => overlay.classList.remove('active'), 8000);
+}
+
+// ─── Voice Alerts ─────────────────────────────────────────────────────────────
+
+/**
+ * Speak a Hebrew alert for the given camera.
+ * Falls back to an audio beep if SpeechSynthesis is unavailable.
+ */
+function speakAlert(camera, distMetres) {
+  const preset = VOICE_PRESETS[settings.voicePreset] || VOICE_PRESETS.calm;
+  const phrases = preset.phrases;
+  const phrase = phrases[Math.floor(Math.random() * phrases.length)];
+  const text = phrase.replace('{dist}', Math.round(distMetres));
+
+  if ('speechSynthesis' in window) {
+    // Cancel any in-progress speech first
+    window.speechSynthesis.cancel();
+
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'he-IL';
+    utter.pitch = preset.pitch;
+    utter.rate = preset.rate;
+    utter.volume = 1;
+
+    // Try to pick a Hebrew voice if one is loaded
+    const voices = window.speechSynthesis.getVoices();
+    const heVoice = voices.find(v => v.lang.startsWith('he'));
+    if (heVoice) utter.voice = heVoice;
+
+    window.speechSynthesis.speak(utter);
+  } else {
+    playBeep();
+  }
+}
+
+/** Short 440 Hz beep via Web Audio API. */
+function playBeep() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+
+    osc.type = 'sine';
+    osc.frequency.value = 440;
+    gain.gain.setValueAtTime(0.6, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.6);
+
+    osc.start(audioCtx.currentTime);
+    osc.stop(audioCtx.currentTime + 0.6);
+  } catch (err) {
+    console.warn('[CameraAI] Beep failed:', err);
+  }
+}
+
+// ─── Reporting ────────────────────────────────────────────────────────────────
+
+function reportCameraHere() {
+  if (!currentPos) {
+    showToast('ממתין לאות GPS...');
+    return;
+  }
+
+  const camera = {
+    id: Date.now(),
+    lat: currentPos.lat,
+    lng: currentPos.lng,
+    type: 'מצלמת משתמש',
+    description: 'דווח על ידי משתמש - ' + new Date().toLocaleDateString('he-IL'),
+    placeholder: false
+  };
+
+  persistAndAddCamera(camera);
+  showToast('מצלמה דווחה בהצלחה! 📸');
+}
+
+function addTestCamera() {
+  if (!currentPos) {
+    showToast('ממתין לאות GPS...');
+    return;
+  }
+
+  // Small random offset (~±100m) so test camera is near but not on top of user
+  const offset = () => (Math.random() - 0.5) * 0.002;
+  const camera = {
+    id: Date.now(),
+    lat: currentPos.lat + offset(),
+    lng: currentPos.lng + offset(),
+    type: 'מצלמת בדיקה',
+    description: 'מצלמת בדיקה - ' + new Date().toLocaleTimeString('he-IL'),
+    placeholder: false
+  };
+
+  persistAndAddCamera(camera);
+  showToast('מצלמת בדיקה נוספה 🧪');
+}
+
+function persistAndAddCamera(camera) {
+  const reported = loadReportedFromStorage();
+  reported.push(camera);
+  saveReportedToStorage(reported);
+
+  allCameras.push(camera);
+  addCameraMarker(camera);
+}
+
+// ─── Export / Import ──────────────────────────────────────────────────────────
+
+function exportCameras() {
+  const reported = loadReportedFromStorage();
+  if (reported.length === 0) {
+    showToast('אין מצלמות מדווחות לייצוא');
+    return;
+  }
+
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const filename = `cameraai_export_${dateStr}.json`;
+  const json = JSON.stringify(reported, null, 2);
+
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+
+  showToast(`יוצא ${reported.length} מצלמות ✅`);
+}
+
+function importCameras(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const imported = JSON.parse(e.target.result);
+      if (!Array.isArray(imported)) throw new Error('Not an array');
+
+      const existing = loadReportedFromStorage();
+      const existingIds = new Set(existing.map(c => c.id));
+
+      // Merge — skip duplicates by id
+      let added = 0;
+      imported.forEach((cam) => {
+        if (!existingIds.has(cam.id)) {
+          existing.push(cam);
+          existingIds.add(cam.id);
+          added++;
+        }
+      });
+
+      saveReportedToStorage(existing);
+
+      // Reload all markers
+      markers.forEach(({ marker }) => map.removeLayer(marker));
+      markers.clear();
+      allCameras = [];
+      loadAllCameras();
+
+      showToast(`יובאו ${added} מצלמות חדשות 📥`);
+    } catch (err) {
+      showToast('שגיאה בקובץ ה-JSON');
+      console.error('[CameraAI] Import error:', err);
+    }
+  };
+  reader.readAsText(file);
+}
+
+// ─── Wake Lock ────────────────────────────────────────────────────────────────
+
+async function requestWakeLock() {
+  if (!('wakeLock' in navigator)) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => {
+      wakeLock = null;
+    });
+  } catch (err) {
+    console.warn('[CameraAI] Wake lock failed:', err);
+  }
+}
+
+function releaseWakeLock() {
+  if (wakeLock) {
+    wakeLock.release();
+    wakeLock = null;
+  }
+}
+
+// Re-acquire wake lock if the page becomes visible again and toggle is on
+document.addEventListener('visibilitychange', () => {
+  if (wakeLockEnabled && document.visibilityState === 'visible') {
+    requestWakeLock();
+  }
+});
+
+// ─── UI Bindings ──────────────────────────────────────────────────────────────
+
+function bindUI() {
+  // Hamburger → drawer
+  document.getElementById('btn-menu').addEventListener('click', openDrawer);
+  document.getElementById('btn-close-drawer').addEventListener('click', closeDrawer);
+  document.getElementById('drawer-overlay').addEventListener('click', closeDrawer);
+
+  // Center on me
+  document.getElementById('btn-center').addEventListener('click', () => {
+    if (!currentPos) { showToast('ממתין לאות GPS...'); return; }
+    map.flyTo([currentPos.lat, currentPos.lng], 16, { duration: 1 });
+  });
+
+  // Report camera
+  document.getElementById('btn-report').addEventListener('click', reportCameraHere);
+
+  // Add test camera
+  document.getElementById('btn-add-test').addEventListener('click', addTestCamera);
+
+  // Alert overlay dismiss
+  document.getElementById('alert-dismiss').addEventListener('click', () => {
+    document.getElementById('alert-overlay').classList.remove('active');
+  });
+
+  // Wake lock toggle
+  document.getElementById('btn-wakelock').addEventListener('click', async () => {
+    wakeLockEnabled = !wakeLockEnabled;
+    const btn = document.getElementById('btn-wakelock');
+    if (wakeLockEnabled) {
+      await requestWakeLock();
+      btn.textContent = '☀️';
+      btn.title = 'כיבוי נעילת מסך';
+      showToast('נעילת מסך פעילה ☀️');
+    } else {
+      releaseWakeLock();
+      btn.textContent = '🌙';
+      btn.title = 'הפעלת נעילת מסך';
+      showToast('נעילת מסך כבויה 🌙');
+    }
+  });
+
+  // Voice preset selector
+  document.getElementById('voice-preset').addEventListener('change', (e) => {
+    settings.voicePreset = e.target.value;
+  });
+
+  // Alert distance slider
+  const slider = document.getElementById('alert-distance');
+  const sliderVal = document.getElementById('alert-distance-val');
+  slider.addEventListener('input', () => {
+    settings.alertDistance = parseInt(slider.value, 10);
+    sliderVal.textContent = `${slider.value}מ'`;
+  });
+
+  // Dynamic distance toggle
+  document.getElementById('dynamic-distance').addEventListener('change', (e) => {
+    settings.dynamicDistance = e.target.checked;
+  });
+
+  // Test voice button
+  document.getElementById('btn-voice-test').addEventListener('click', () => {
+    speakAlert(
+      { type: 'מצלמת מהירות', description: 'בדיקת קול' },
+      150
+    );
+  });
+
+  // Export
+  document.getElementById('btn-export').addEventListener('click', exportCameras);
+
+  // Import
+  document.getElementById('import-file').addEventListener('change', (e) => {
+    importCameras(e.target.files[0]);
+    e.target.value = ''; // reset input so same file can be re-imported
+  });
+
+  // PWA install prompt
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    const installBtn = document.getElementById('btn-install');
+    installBtn.classList.add('visible');
+  });
+
+  document.getElementById('btn-install').addEventListener('click', async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    const { outcome } = await deferredInstallPrompt.userChoice;
+    if (outcome === 'accepted') {
+      document.getElementById('btn-install').classList.remove('visible');
+      deferredInstallPrompt = null;
+      showToast('האפליקציה הותקנה ✅');
+    }
+  });
+}
+
+function openDrawer() {
+  document.getElementById('drawer').classList.add('open');
+  document.getElementById('drawer-overlay').classList.add('open');
+}
+
+function closeDrawer() {
+  document.getElementById('drawer').classList.remove('open');
+  document.getElementById('drawer-overlay').classList.remove('open');
+}
+
+// ─── Toast ────────────────────────────────────────────────────────────────────
+
+let toastTimer = null;
+
+function showToast(message, durationMs = 2800) {
+  const toast = document.getElementById('toast');
+  toast.textContent = message;
+  toast.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), durationMs);
+}
+
+// ─── Service Worker Registration ─────────────────────────────────────────────
+
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      console.log('[CameraAI] SW registered, scope:', reg.scope);
+    }).catch((err) => {
+      console.warn('[CameraAI] SW registration failed:', err);
+    });
+  }
+}
+
+// ─── Haversine Distance ───────────────────────────────────────────────────────
+
+/**
+ * Calculate the great-circle distance between two lat/lng points.
+ * Returns distance in metres.
+ */
+function haversineMetres(lat1, lng1, lat2, lng2) {
+  const R = 6_371_000; // Earth radius in metres
+  const toRad = (deg) => deg * (Math.PI / 180);
+
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+    Math.sin(dLng / 2) * Math.sin(dLng / 2);
+
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}

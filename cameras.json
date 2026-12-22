@@ -1,0 +1,82 @@
+[
+  {
+    "id": 1,
+    "lat": 31.7683,
+    "lng": 35.2137,
+    "type": "מצלמת מהירות",
+    "description": "כניסה לירושלים - כביש 1 מזרח",
+    "placeholder": true
+  },
+  {
+    "id": 2,
+    "lat": 31.8928,
+    "lng": 34.9955,
+    "type": "מצלמת מהירות",
+    "description": "כביש 1 - מחלף שורש",
+    "placeholder": true
+  },
+  {
+    "id": 3,
+    "lat": 32.0853,
+    "lng": 34.7818,
+    "type": "מצלמת רמזור",
+    "description": "תל אביב - דרך נמיר / ז'בוטינסקי",
+    "placeholder": true
+  },
+  {
+    "id": 4,
+    "lat": 32.1663,
+    "lng": 34.8438,
+    "type": "מצלמת מהירות",
+    "description": "כביש 2 - גבעת שמואל צפון",
+    "placeholder": true
+  },
+  {
+    "id": 5,
+    "lat": 32.3215,
+    "lng": 34.8577,
+    "type": "מצלמת מהירות",
+    "description": "כביש 2 - נתניה דרום",
+    "placeholder": true
+  },
+  {
+    "id": 6,
+    "lat": 32.0045,
+    "lng": 34.8720,
+    "type": "מצלמת מהירות",
+    "description": "כביש 4 - פתח תקווה דרום",
+    "placeholder": true
+  },
+  {
+    "id": 7,
+    "lat": 32.1870,
+    "lng": 34.9150,
+    "type": "מצלמת מהירות",
+    "description": "כביש 4 - כפר סבא צפון",
+    "placeholder": true
+  },
+  {
+    "id": 8,
+    "lat": 32.5500,
+    "lng": 35.0100,
+    "type": "מצלמת מהירות",
+    "description": "כביש 6 - מחלף מגידו",
+    "placeholder": true
+  },
+  {
+    "id": 9,
+    "lat": 31.9500,
+    "lng": 34.9800,
+    "type": "מצלמת מהירות",
+    "description": "כביש 6 - מחלף באר יעקב",
+    "placeholder": true
+  },
+  {
+    "id": 10,
+    "lat": 32.0579,
+    "lng": 34.7612,
+    "type": "מצלמת מהירות",
+    "description": "כביש 20 - מחלף שפירים",
+    "placeholder": true
+  }
+]

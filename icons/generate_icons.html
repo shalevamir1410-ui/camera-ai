@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>CameraAI — יצירת אייקונים</title>
+  <style>
+    body {
+      font-family: system-ui, Arial, sans-serif;
+      background: #1a1a2e;
+      color: #eaeaea;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      padding: 32px 16px;
+      min-height: 100vh;
+    }
+    h1 { color: #e94560; }
+    p  { color: #888; font-size: 0.9rem; text-align: center; max-width: 480px; }
+    .icon-block {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    canvas {
+      border-radius: 20%;
+      box-shadow: 0 4px 20px rgba(233,69,96,0.4);
+    }
+    a.download-btn {
+      display: inline-block;
+      padding: 10px 24px;
+      background: #e94560;
+      color: white;
+      border-radius: 24px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.9rem;
+      transition: opacity 0.15s;
+    }
+    a.download-btn:hover { opacity: 0.85; }
+    .instructions {
+      max-width: 500px;
+      background: #16213e;
+      border-radius: 12px;
+      padding: 20px;
+      font-size: 0.85rem;
+      line-height: 1.7;
+      direction: rtl;
+    }
+    .instructions code {
+      background: rgba(255,255,255,0.08);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: monospace;
+    }
+  </style>
+</head>
+<body>
+  <h1>🎨 יצירת אייקוני CameraAI</h1>
+  <p>לחץ על כפתורי ההורדה, שמור כ-<code>icon-192.png</code> ו-<code>icon-512.png</code> בתיקיית <code>icons/</code>.</p>
+
+  <div class="icon-block">
+    <canvas id="canvas192" width="192" height="192"></canvas>
+    <a id="dl192" class="download-btn" download="icon-192.png">⬇️ הורד icon-192.png</a>
+  </div>
+
+  <div class="icon-block">
+    <canvas id="canvas512" width="512" height="512"></canvas>
+    <a id="dl512" class="download-btn" download="icon-512.png">⬇️ הורד icon-512.png</a>
+  </div>
+
+  <div class="instructions">
+    <strong>הוראות:</strong><br>
+    1. לחץ על כפתורי ההורדה למעלה<br>
+    2. שמור את הקבצים בתיקיית <code>icons/</code> של הפרויקט<br>
+    3. ודא שהשמות הם בדיוק <code>icon-192.png</code> ו-<code>icon-512.png</code><br>
+    4. כעת ה-PWA יציג אייקון מותאם בהתקנה
+  </div>
+
+  <script>
+    /**
+     * Draw the CameraAI icon onto a canvas element.
+     * @param {HTMLCanvasElement} canvas
+     */
+    function drawIcon(canvas) {
+      const size = canvas.width;
+      const ctx = canvas.getContext('2d');
+      const cx = size / 2;
+      const cy = size / 2;
+      const r  = size / 2;
+      const scale = size / 512;
+
+      // Background circle
+      ctx.fillStyle = '#1a1a2e';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Helper: scale a value from 512-space to actual size
+      const s = (v) => v * scale;
+
+      // Camera body
+      const bodyX = s(96), bodyY = s(176), bodyW = s(320), bodyH = s(220), bodyR = s(30);
+      ctx.fillStyle = '#0f3460';
+      roundRect(ctx, bodyX, bodyY, bodyW, bodyH, bodyR);
+      ctx.fill();
+
+      // Viewfinder bump
+      ctx.fillStyle = '#0f3460';
+      roundRect(ctx, s(174), s(148), s(80), s(38), s(12));
+      ctx.fill();
+
+      // Lens outer ring
+      ctx.beginPath();
+      ctx.arc(cx, s(286), s(88), 0, Math.PI * 2);
+      ctx.fillStyle = '#16213e';
+      ctx.fill();
+      ctx.strokeStyle = '#e94560';
+      ctx.lineWidth = s(8);
+      ctx.stroke();
+
+      // Lens inner dark
+      ctx.beginPath();
+      ctx.arc(cx, s(286), s(60), 0, Math.PI * 2);
+      ctx.fillStyle = '#0a0a1a';
+      ctx.fill();
+
+      // Lens inner darkest
+      ctx.beginPath();
+      ctx.arc(cx, s(286), s(40), 0, Math.PI * 2);
+      ctx.fillStyle = '#1a1a2e';
+      ctx.fill();
+
+      // Lens reflection highlight
+      ctx.beginPath();
+      ctx.arc(s(234), s(264), s(10), 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.fill();
+
+      // Shutter button
+      ctx.beginPath();
+      ctx.arc(s(380), s(206), s(14), 0, Math.PI * 2);
+      ctx.fillStyle = '#e94560';
+      ctx.fill();
+
+      // Motion speed lines (left side)
+      ctx.strokeStyle = '#e94560';
+      ctx.lineCap = 'round';
+
+      ctx.lineWidth = s(6);
+      ctx.globalAlpha = 1;
+      ctx.beginPath(); ctx.moveTo(s(96), s(246)); ctx.lineTo(s(52), s(246)); ctx.stroke();
+
+      ctx.lineWidth = s(4);
+      ctx.globalAlpha = 0.6;
+      ctx.beginPath(); ctx.moveTo(s(96), s(226)); ctx.lineTo(s(62), s(226)); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(s(96), s(266)); ctx.lineTo(s(62), s(266)); ctx.stroke();
+
+      ctx.globalAlpha = 1;
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    }
+
+    const c192 = document.getElementById('canvas192');
+    const c512 = document.getElementById('canvas512');
+
+    drawIcon(c192);
+    drawIcon(c512);
+
+    // Wire up download links
+    document.getElementById('dl192').href = c192.toDataURL('image/png');
+    document.getElementById('dl512').href = c512.toDataURL('image/png');
+  </script>
+</body>
+</html>

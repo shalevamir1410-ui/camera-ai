@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html dir="rtl" lang="he">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#1a1a2e" />
+  <meta name="description" content="התראות מצלמות דרך בזמן אמת לנהגים ישראלים" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="CameraAI" />
+
+  <title>CameraAI 📷</title>
+
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+
+  <!-- Preconnect to tile server for faster first tile load -->
+  <link rel="preconnect" href="https://tile.openstreetmap.org" />
+
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- ═══════════════════════════════════════════
+       TOP BAR
+  ═══════════════════════════════════════════ -->
+  <header id="topbar">
+    <span class="title">📷 CameraAI</span>
+    <div class="topbar-actions">
+      <!-- PWA install button (hidden until prompt fires) -->
+      <button id="btn-install" class="fab fab-install" title="התקן אפליקציה" aria-label="התקן אפליקציה">
+        📲 התקן
+      </button>
+      <!-- Wake lock toggle -->
+      <button id="btn-wakelock" class="icon-btn" title="הפעלת נעילת מסך" aria-label="נעילת מסך">🌙</button>
+      <!-- Settings drawer toggle -->
+      <button id="btn-menu" class="icon-btn" title="הגדרות" aria-label="פתח הגדרות">☰</button>
+    </div>
+  </header>
+
+  <!-- ═══════════════════════════════════════════
+       STATUS BAR
+  ═══════════════════════════════════════════ -->
+  <div id="statusbar" role="status" aria-live="polite">
+    <span id="gps-status">⌛ ממתין ל-GPS...</span>
+    <span class="sep">|</span>
+    <span>🚗 <span id="speed-display">0 קמ"ש</span></span>
+    <span class="sep">|</span>
+    <span>📍 <span id="coords-display">---, ---</span></span>
+    <span class="sep">|</span>
+    <span>🎯 <span id="accuracy-display">---</span></span>
+  </div>
+
+  <!-- ═══════════════════════════════════════════
+       MAP
+  ═══════════════════════════════════════════ -->
+  <div id="map" role="main" aria-label="מפה עם מצלמות"></div>
+
+  <!-- ═══════════════════════════════════════════
+       FLOATING ACTION BUTTONS
+  ═══════════════════════════════════════════ -->
+  <div id="fab-panel" role="group" aria-label="כפתורי פעולה מהירה">
+    <!-- Report camera — most prominent, pulsing -->
+    <button id="btn-report" class="fab fab-report" aria-label="דווח על מצלמה כאן">
+      📸 דווח מצלמה כאן
+    </button>
+    <!-- Center map on user -->
+    <button id="btn-center" class="fab fab-center" aria-label="מרכז מפה עלי">
+      🎯 מרכז עלי
+    </button>
+    <!-- Add a nearby test camera for testing alerts -->
+    <button id="btn-add-test" class="fab fab-add-test" aria-label="הוסף מצלמת בדיקה">
+      ➕ מצלמת בדיקה
+    </button>
+  </div>
+
+  <!-- ═══════════════════════════════════════════
+       SETTINGS DRAWER (slides in from right)
+  ═══════════════════════════════════════════ -->
+  <!-- Overlay behind drawer -->
+  <div id="drawer-overlay" aria-hidden="true"></div>
+
+  <aside id="drawer" role="dialog" aria-modal="true" aria-label="הגדרות">
+    <div class="drawer-header">
+      <h2>⚙️ הגדרות</h2>
+      <button id="btn-close-drawer" class="icon-btn" aria-label="סגור הגדרות">✕</button>
+    </div>
+
+    <!-- Voice preset -->
+    <div class="drawer-section">
+      <label for="voice-preset">🔊 מצב קול</label>
+      <select id="voice-preset" class="styled-select" aria-label="בחר מצב קול">
+        <option value="calm">🧘 רגוע</option>
+        <option value="police">🚔 שוטר</option>
+        <option value="hype">🔥 היפ</option>
+      </select>
+    </div>
+
+    <!-- Alert distance -->
+    <div class="drawer-section">
+      <span class="section-title">📏 מרחק התראה</span>
+      <div class="slider-wrapper">
+        <input
+          type="range"
+          id="alert-distance"
+          min="100"
+          max="500"
+          step="50"
+          value="200"
+          aria-label="מרחק התראה במטר"
+        />
+        <span class="slider-value" id="alert-distance-val">200מ'</span>
+      </div>
+    </div>
+
+    <!-- Dynamic distance by speed -->
+    <div class="drawer-section">
+      <div class="toggle-row">
+        <span class="toggle-label">📈 מרחק דינמי לפי מהירות</span>
+        <label class="toggle">
+          <input type="checkbox" id="dynamic-distance" checked aria-label="מרחק דינמי לפי מהירות" />
+          <span class="toggle-track"></span>
+        </label>
+      </div>
+    </div>
+
+    <!-- Test voice -->
+    <div class="drawer-section">
+      <span class="section-title">🔊 בדיקת קול</span>
+      <button id="btn-voice-test" class="drawer-btn btn-voice-test">
+        🔊 בדוק קול עכשיו
+      </button>
+    </div>
+
+    <!-- Export / Import -->
+    <div class="drawer-section">
+      <span class="section-title">💾 ייצוא / ייבוא</span>
+      <button id="btn-export" class="drawer-btn btn-export">
+        📤 ייצוא מצלמות שדווחו
+      </button>
+      <div class="btn-import-wrap">
+        <label for="import-file" class="btn-import-label">
+          📥 ייבוא מצלמות מקובץ JSON
+        </label>
+        <input type="file" id="import-file" accept=".json" />
+      </div>
+    </div>
+  </aside>
+
+  <!-- ═══════════════════════════════════════════
+       ALERT OVERLAY (fullscreen flash)
+  ═══════════════════════════════════════════ -->
+  <div id="alert-overlay" role="alertdialog" aria-modal="true" aria-label="התראת מצלמה" aria-live="assertive">
+    <div id="alert-icon" aria-hidden="true">📸</div>
+    <div id="alert-title">מצלמת מהירות</div>
+    <div id="alert-body">מצלמה לפניך!</div>
+    <button id="alert-dismiss" aria-label="סגור התראה">סגור</button>
+  </div>
+
+  <!-- ═══════════════════════════════════════════
+       TOAST NOTIFICATION
+  ═══════════════════════════════════════════ -->
+  <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- App logic -->
+  <script src="app.js"></script>
+
+</body>
+</html>

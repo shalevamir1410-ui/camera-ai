@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Background circle -->
+  <circle cx="256" cy="256" r="256" fill="#1a1a2e"/>
+
+  <!-- Camera body -->
+  <rect x="96" y="176" width="320" height="220" rx="30" ry="30" fill="#0f3460"/>
+
+  <!-- Camera lens outer ring -->
+  <circle cx="256" cy="286" r="88" fill="#16213e" stroke="#e94560" stroke-width="8"/>
+
+  <!-- Camera lens inner -->
+  <circle cx="256" cy="286" r="60" fill="#0a0a1a"/>
+
+  <!-- Lens reflection -->
+  <circle cx="256" cy="286" r="40" fill="#1a1a2e"/>
+  <circle cx="234" cy="264" r="10" fill="rgba(255,255,255,0.15)"/>
+
+  <!-- Camera flash / viewfinder bump -->
+  <rect x="174" y="148" width="80" height="38" rx="12" ry="12" fill="#0f3460"/>
+
+  <!-- Shutter button dot on body -->
+  <circle cx="380" cy="206" r="14" fill="#e94560"/>
+
+  <!-- Speed lines (motion) -->
+  <line x1="96" y1="246" x2="52" y2="246" stroke="#e94560" stroke-width="6" stroke-linecap="round"/>
+  <line x1="96" y1="266" x2="62" y2="266" stroke="#e94560" stroke-width="4" stroke-linecap="round" opacity="0.6"/>
+  <line x1="96" y1="226" x2="62" y2="226" stroke="#e94560" stroke-width="4" stroke-linecap="round" opacity="0.6"/>
+</svg>
