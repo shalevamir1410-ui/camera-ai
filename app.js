@@ -58,6 +58,8 @@ let audioCtx = null;            // Web Audio context (lazy)
 let userMarker = null;          // L.marker with arrow divIcon
 let accuracyCircle = null;      // L.circle showing GPS accuracy radius
 let followUser = true;          // when true, map pans to track user position
+let compassHeading = null;      // degrees from deviceorientation (preferred over GPS heading)
+let compassPermissionAsked = false; // iOS permission requested at most once
 
 // Settings (defaults, overridden from DOM)
 let settings = {
@@ -72,6 +74,11 @@ document.addEventListener('DOMContentLoaded', () => {
   initMap();
   loadAllCameras();
   initGPS();
+  // Start compass immediately on non-iOS (no permission gate needed)
+  if (typeof DeviceOrientationEvent === 'undefined' ||
+      typeof DeviceOrientationEvent.requestPermission !== 'function') {
+    initCompass();
+  }
   bindUI();
   registerServiceWorker();
 });
@@ -93,6 +100,9 @@ function initMap() {
 
   // Stop auto-follow when the user drags the map manually
   map.on('dragstart', () => { followUser = false; });
+
+  // Request compass permission on first map interaction (iOS gesture gate)
+  map.once('click', () => { requestCompassPermission(); });
 }
 
 /**
@@ -146,11 +156,13 @@ function makeUserIcon(heading) {
 
 /** Create or update the user marker and accuracy circle on the map. */
 function updateUserMarker(lat, lng, accuracy, heading) {
+  // Prefer compass heading (works at 0 km/h); fall back to GPS heading
+  const effectiveHeading = (compassHeading !== null) ? compassHeading : heading;
   const latlng = [lat, lng];
 
   if (!userMarker) {
     userMarker = L.marker(latlng, {
-      icon: makeUserIcon(heading),
+      icon: makeUserIcon(effectiveHeading),
       zIndexOffset: 1000,   // always above camera markers
       interactive: false
     }).addTo(map);
@@ -164,13 +176,136 @@ function updateUserMarker(lat, lng, accuracy, heading) {
     }).addTo(map);
   } else {
     userMarker.setLatLng(latlng);
-    userMarker.setIcon(makeUserIcon(heading));
+    userMarker.setIcon(makeUserIcon(effectiveHeading));
     accuracyCircle.setLatLng(latlng);
     accuracyCircle.setRadius(accuracy);
   }
 }
 
+// ─── Compass (deviceorientation) ─────────────────────────────────────────────
 
+/**
+ * Attach a deviceorientation listener.
+ * Tries deviceorientationabsolute first (Android); falls back to deviceorientation
+ * which on iOS gives a webkitCompassHeading property.
+ * Must be called after a user gesture on iOS (see requestCompassPermission).
+ */
+function initCompass() {
+  const handler = (e) => {
+    let heading = null;
+
+    if (e.webkitCompassHeading != null) {
+      // iOS Safari: degrees clockwise from magnetic north
+      heading = e.webkitCompassHeading;
+    } else if (e.absolute && e.alpha != null) {
+      // Android absolute: alpha = rotation around Z axis (counter-clockwise from north)
+      heading = (360 - e.alpha) % 360;
+    } else if (e.alpha != null) {
+      // Non-absolute fallback — less accurate but better than nothing
+      heading = (360 - e.alpha) % 360;
+    }
+
+    if (heading !== null) {
+      compassHeading = heading;
+      // Redraw the arrow immediately (no need to wait for next GPS fix)
+      if (userMarker) {
+        userMarker.setIcon(makeUserIcon(compassHeading));
+      }
+    }
+  };
+
+  // Prefer absolute events (Android); iOS only fires 'deviceorientation'
+  if ('ondeviceorientationabsolute' in window) {
+    window.addEventListener('deviceorientationabsolute', handler, { passive: true });
+  }
+  // Always also listen to plain deviceorientation to catch iOS webkitCompassHeading
+  window.addEventListener('deviceorientation', handler, { passive: true });
+}
+
+/**
+ * On iOS 13+ DeviceOrientationEvent requires explicit permission.
+ * Call this once from a user-gesture handler; it's a no-op on other platforms.
+ */
+async function requestCompassPermission() {
+  if (compassPermissionAsked) return;
+  compassPermissionAsked = true;
+
+  if (typeof DeviceOrientationEvent !== 'undefined' &&
+      typeof DeviceOrientationEvent.requestPermission === 'function') {
+    try {
+      const state = await DeviceOrientationEvent.requestPermission();
+      if (state === 'granted') {
+        initCompass();
+      } else {
+        console.info('[CameraAI] Compass permission denied — using GPS heading');
+      }
+    } catch (err) {
+      console.warn('[CameraAI] Compass permission error:', err);
+    }
+  } else {
+    // Non-iOS: attach directly, no permission needed
+    initCompass();
+  }
+}
+
+// ─── Nearest Camera Info ──────────────────────────────────────────────────────
+
+/**
+ * Returns { camera, distM } for the closest camera to currentPos,
+ * or null if there are no cameras or no GPS fix.
+ */
+function nearestCamera() {
+  if (!currentPos || allCameras.length === 0) return null;
+  let best = null;
+  let bestDist = Infinity;
+  allCameras.forEach((cam) => {
+    const d = haversineMetres(currentPos.lat, currentPos.lng, cam.lat, cam.lng);
+    if (d < bestDist) { bestDist = d; best = cam; }
+  });
+  return best ? { camera: best, distM: bestDist } : null;
+}
+
+/**
+ * Update the status-bar next-camera distance and ETA spans.
+ */
+function updateNextCameraDisplay() {
+  const distEl = document.getElementById('next-cam-dist');
+  const etaEl  = document.getElementById('next-cam-eta');
+  if (!distEl || !etaEl) return;
+
+  const nearest = nearestCamera();
+  if (!nearest) {
+    distEl.textContent = '—';
+    etaEl.textContent  = '';
+    return;
+  }
+
+  const { distM } = nearest;
+  const distKm = distM / 1000;
+
+  // Distance label
+  if (distKm < 1) {
+    distEl.textContent = `${Math.round(distM)} מ'`;
+  } else {
+    distEl.textContent = `${distKm.toFixed(1)} ק"מ`;
+  }
+
+  // ETA label — only meaningful when moving
+  const speedKmh = currentPos.speed;
+  if (speedKmh >= 5) {
+    const etaMin = (distKm / speedKmh) * 60;
+    if (etaMin < 1) {
+      etaEl.textContent = '< דקה';
+    } else {
+      etaEl.textContent = `~${Math.round(etaMin)} דק'`;
+    }
+  } else {
+    etaEl.textContent = '';
+  }
+}
+
+
+// ─── Camera Loading ───────────────────────────────────────────────────────────
 
 async function loadAllCameras() {
   let seedCameras = [];
@@ -256,6 +391,7 @@ function onGPSUpdate(pos) {
   }
 
   updateStatusBar(currentPos);
+  updateNextCameraDisplay();
   updateMarkerColors();
   checkAlerts();
 }
@@ -267,21 +403,21 @@ function onGPSError(err) {
 }
 
 function updateStatusBar(pos) {
-  const el = document.getElementById('gps-status');
+  const gpsEl   = document.getElementById('gps-status');
   const speedEl = document.getElementById('speed-display');
-  const coordsEl = document.getElementById('coords-display');
-  const accEl = document.getElementById('accuracy-display');
 
   if (!pos) {
-    el.textContent = '⌛ ממתין ל-GPS...';
+    gpsEl.textContent = '⌛';
+    gpsEl.title = 'ממתין ל-GPS...';
+    gpsEl.classList.remove('active');
+    speedEl.textContent = '0';
     return;
   }
 
-  el.textContent = '📡 GPS פעיל';
-  el.classList.add('active');
-  speedEl.textContent = `${Math.round(pos.speed)} קמ"ש`;
-  coordsEl.textContent = `${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}`;
-  accEl.textContent = `±${Math.round(pos.accuracy)}מ'`;
+  gpsEl.textContent = '📡';
+  gpsEl.title = `GPS פעיל | ±${Math.round(pos.accuracy)}מ' | ${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}`;
+  gpsEl.classList.add('active');
+  speedEl.textContent = Math.round(pos.speed);
 }
 
 /** Re-colour every marker based on current position. */
@@ -548,8 +684,9 @@ function bindUI() {
   document.getElementById('btn-close-drawer').addEventListener('click', closeDrawer);
   document.getElementById('drawer-overlay').addEventListener('click', closeDrawer);
 
-  // Center on me — also re-enables auto-follow
-  document.getElementById('btn-center').addEventListener('click', () => {
+  // Center on me — also re-enables auto-follow and requests compass permission on iOS
+  document.getElementById('btn-center').addEventListener('click', async () => {
+    await requestCompassPermission();
     if (!currentPos) { showToast('ממתין לאות GPS...'); return; }
     followUser = true;
     map.flyTo([currentPos.lat, currentPos.lng], 16, { duration: 1 });

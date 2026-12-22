@@ -104,36 +104,72 @@ input, select {
   background: var(--bg);
   display: flex;
   align-items: center;
+  justify-content: space-between;
   padding: 0 12px;
-  gap: 12px;
   z-index: 999;
-  font-size: 0.72rem;
-  color: var(--muted);
   border-bottom: 1px solid rgba(255,255,255,0.05);
   overflow: hidden;
   white-space: nowrap;
 }
 
-#statusbar span {
-  display: inline-flex;
+/* Left side — next camera info */
+.statusbar-left {
+  display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 5px;
+  font-size: 0.72rem;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
 }
 
-#statusbar .sep {
-  color: rgba(255,255,255,0.15);
+.status-label {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.next-cam-dist {
+  color: var(--warning);
+  font-weight: 700;
+  font-size: 0.82rem;
+}
+
+.next-cam-eta {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+/* Right side — speed (big) + GPS dot */
+.statusbar-right {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 #speed-display {
   color: var(--success);
+  font-weight: 800;
+  font-size: 1.35rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.speed-unit {
+  color: var(--muted);
+  font-size: 0.7rem;
   font-weight: 600;
+  align-self: flex-end;
+  padding-bottom: 2px;
 }
 
 #gps-status {
-  color: var(--muted);
+  font-size: 0.85rem;
+  opacity: 0.45;
+  align-self: center;
 }
 #gps-status.active {
-  color: var(--success);
+  opacity: 1;
 }
 
 /* --- Map Container --- */

@@ -47,13 +47,18 @@
        STATUS BAR
   ═══════════════════════════════════════════ -->
   <div id="statusbar" role="status" aria-live="polite">
-    <span id="gps-status">⌛ ממתין ל-GPS...</span>
-    <span class="sep">|</span>
-    <span>🚗 <span id="speed-display">0 קמ"ש</span></span>
-    <span class="sep">|</span>
-    <span>📍 <span id="coords-display">---, ---</span></span>
-    <span class="sep">|</span>
-    <span>🎯 <span id="accuracy-display">---</span></span>
+    <!-- Left side: next camera distance + ETA -->
+    <div class="statusbar-left">
+      <span class="status-label">📸 מצלמה הבאה:</span>
+      <span id="next-cam-dist" class="next-cam-dist">—</span>
+      <span id="next-cam-eta" class="next-cam-eta"></span>
+    </div>
+    <!-- Right side: speed (prominent) + GPS dot -->
+    <div class="statusbar-right">
+      <span id="gps-status" aria-label="סטטוס GPS">📡</span>
+      <span id="speed-display" class="speed-display">0</span>
+      <span class="speed-unit">קמ"ש</span>
+    </div>
   </div>
 
   <!-- ═══════════════════════════════════════════
