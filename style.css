@@ -567,6 +567,16 @@ input, select {
   background: var(--accent) !important;
 }
 
+/* --- User location marker --- */
+.user-marker-wrap {
+  /* rotation is applied inline by JS */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* no extra shadow — the SVG carries its own styling */
+}
+
+
 /* --- Responsive: wider screens --- */
 @media (min-width: 768px) {
   .fab {

@@ -47,12 +47,17 @@ const VOICE_PRESETS = {
 let map;                        // Leaflet map instance
 let allCameras = [];            // merged seed + reported cameras
 let markers = new Map();        // cameraId → Leaflet marker
-let currentPos = null;          // { lat, lng, speed (km/h), accuracy }
+let currentPos = null;          // { lat, lng, speed (km/h), accuracy, heading }
 let alertCooldowns = new Map(); // cameraId → Date.now() of last alert
 let wakeLock = null;            // WakeLockSentinel
 let wakeLockEnabled = false;    // user toggle state
 let deferredInstallPrompt = null; // PWA install prompt event
 let audioCtx = null;            // Web Audio context (lazy)
+
+// User-location layer (Waze-style)
+let userMarker = null;          // L.marker with arrow divIcon
+let accuracyCircle = null;      // L.circle showing GPS accuracy radius
+let followUser = true;          // when true, map pans to track user position
 
 // Settings (defaults, overridden from DOM)
 let settings = {
@@ -85,6 +90,9 @@ function initMap() {
     attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
     maxZoom: 19
   }).addTo(map);
+
+  // Stop auto-follow when the user drags the map manually
+  map.on('dragstart', () => { followUser = false; });
 }
 
 /**
@@ -113,7 +121,56 @@ function colorForDistance(distMetres) {
   return '#2ecc71';                          // green — far
 }
 
-// ─── Camera Loading ───────────────────────────────────────────────────────────
+// ─── User Location Marker (Waze-style) ───────────────────────────────────────
+
+/**
+ * Build a divIcon arrow that rotates to match the user's heading.
+ * @param {number} heading  degrees clockwise from North (0–360), or 0 as fallback
+ */
+function makeUserIcon(heading) {
+  return L.divIcon({
+    className: '',
+    html: `<div class="user-marker-wrap" style="transform: rotate(${heading}deg)">
+      <svg width="36" height="36" viewBox="0 0 36 36" xmlns="http://www.w3.org/2000/svg">
+        <!-- Accuracy halo is drawn separately as an L.circle; this is just the arrow -->
+        <circle cx="18" cy="18" r="12" fill="#4A90D9" fill-opacity="0.25" stroke="#4A90D9" stroke-width="1.5"/>
+        <polygon points="18,4 25,28 18,23 11,28" fill="#4A90D9" stroke="white" stroke-width="1.5" stroke-linejoin="round"/>
+        <circle cx="18" cy="18" r="4" fill="white"/>
+      </svg>
+    </div>`,
+    iconSize: [36, 36],
+    iconAnchor: [18, 18],
+    popupAnchor: [0, -18]
+  });
+}
+
+/** Create or update the user marker and accuracy circle on the map. */
+function updateUserMarker(lat, lng, accuracy, heading) {
+  const latlng = [lat, lng];
+
+  if (!userMarker) {
+    userMarker = L.marker(latlng, {
+      icon: makeUserIcon(heading),
+      zIndexOffset: 1000,   // always above camera markers
+      interactive: false
+    }).addTo(map);
+
+    accuracyCircle = L.circle(latlng, {
+      radius: accuracy,
+      color: '#4A90D9',
+      fillColor: '#4A90D9',
+      fillOpacity: 0.08,
+      weight: 1
+    }).addTo(map);
+  } else {
+    userMarker.setLatLng(latlng);
+    userMarker.setIcon(makeUserIcon(heading));
+    accuracyCircle.setLatLng(latlng);
+    accuracyCircle.setRadius(accuracy);
+  }
+}
+
+
 
 async function loadAllCameras() {
   let seedCameras = [];
@@ -183,11 +240,20 @@ function initGPS() {
 }
 
 function onGPSUpdate(pos) {
-  const { latitude: lat, longitude: lng, accuracy, speed } = pos.coords;
+  const { latitude: lat, longitude: lng, accuracy, speed, heading } = pos.coords;
   // Geolocation API speed is m/s; convert to km/h
   const speedKmh = (speed !== null && speed >= 0) ? speed * 3.6 : 0;
+  // heading is null when stationary — fall back to 0 (North)
+  const hdg = (heading !== null && !isNaN(heading)) ? heading : 0;
 
-  currentPos = { lat, lng, speed: speedKmh, accuracy };
+  currentPos = { lat, lng, speed: speedKmh, accuracy, heading: hdg };
+
+  updateUserMarker(lat, lng, accuracy, hdg);
+
+  // Pan the map to follow the user unless they dragged away
+  if (followUser) {
+    map.panTo([lat, lng], { animate: true, duration: 0.5 });
+  }
 
   updateStatusBar(currentPos);
   updateMarkerColors();
@@ -482,9 +548,10 @@ function bindUI() {
   document.getElementById('btn-close-drawer').addEventListener('click', closeDrawer);
   document.getElementById('drawer-overlay').addEventListener('click', closeDrawer);
 
-  // Center on me
+  // Center on me — also re-enables auto-follow
   document.getElementById('btn-center').addEventListener('click', () => {
     if (!currentPos) { showToast('ממתין לאות GPS...'); return; }
+    followUser = true;
     map.flyTo([currentPos.lat, currentPos.lng], 16, { duration: 1 });
   });
 
