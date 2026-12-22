@@ -435,7 +435,7 @@ async function loadReports() {
   // Try Supabase REST first — select all rows ordered newest first
   try {
     const url = `${SUPABASE_URL}/rest/v1/pending_reports?order=created_at.desc`;
-    const resp = await fetch(url, { headers: sbHeaders() });
+   const resp = await fetch(url, { headers: sbAuthHeaders() });
     if (resp.ok) {
       const rows = await resp.json();
       // Normalise column names (Supabase uses snake_case) to camelCase

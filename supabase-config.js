@@ -11,7 +11,7 @@
 /* global SUPABASE_URL, SUPABASE_ANON_KEY, sbAuthHeaders */  // consumed by app.js and admin.html
 
 const SUPABASE_URL      = 'https://hdcjpdjhihorpdtawykg.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_QMzzr8IjCeC-ZZX1EgQ9Mg_JO621JEm';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImhkY2pwZGpoaWhvcnBkdGF3eWtnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc5NzE3MzcsImV4cCI6MjExMzU0NzczN30.oZDyPFggp72t_OY2ii2jjMc1S0qzrcRBYWaWP0pi6bI';
 
 /**
  * Build Supabase request headers.
