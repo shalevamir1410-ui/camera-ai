@@ -909,12 +909,14 @@ async function submitPendingCameraReport({ lat, lng, photoFile, hashHex, created
         body: JSON.stringify({
           id:         reportId,
           lat,
-            camera_type: 'מצלמה',
-       photo_hash:  hashHex,
-       created_at:  createdAt,
-       status:      'pending',
-       photo_url:   photoUrl
-
+          lng,
+          hash_hex:   hashHex,
+          created_at: createdAt,
+          status:     'pending',
+          file_name:  photoFile.name,
+          file_size:  photoFile.size,
+          file_type:  photoFile.type,
+          photo_url:  photoUrl
         })
       });
 
@@ -944,9 +946,339 @@ async function submitPendingCameraReport({ lat, lng, photoFile, hashHex, created
   try {
     const queue = JSON.parse(localStorage.getItem(LS_KEY_PENDING) || '[]');
     queue.push(reportMeta);
-
-                             localStorage.setItem(LS_KEY_PENDING, JSON.stringify(queue));
-  } catch (storageErr) {
-    console.warn('[CameraAI] Local pending queue save failed:', storageErr);
+    localStorage.setItem(LS_KEY_PENDING, JSON.stringify(queue));
+    showToast('הדיווח נשמר מקומית לבדיקה 📋');
+  } catch (quotaErr) {
+    console.warn('[CameraAI] Quota hit with preview, retrying without it:', quotaErr);
+    try {
+      reportMeta.photoPreview = null;
+      const queue = JSON.parse(localStorage.getItem(LS_KEY_PENDING) || '[]');
+      queue.push(reportMeta);
+      localStorage.setItem(LS_KEY_PENDING, JSON.stringify(queue));
+      showToast('הדיווח נשמר (ללא תצוגה מקדימה) 📋');
+    } catch (err) {
+      console.error('[CameraAI] Could not save to pending queue:', err);
+      showToast('שגיאה בשמירת הדיווח');
+    }
   }
+}
+
+/**
+ * Report a police presence at the current GPS position.
+ * Marker auto-expires after 5 hours (POLICE_TTL_MS).
+ */
+function reportPoliceHere() {
+  if (!currentPos) {
+    showToast('ממתין לאות GPS...');
+    return;
+  }
+
+  const camera = {
+    id: Date.now(),
+    lat: currentPos.lat,
+    lng: currentPos.lng,
+    type: 'משטרה',
+    description: 'נוכחות משטרתית - ' + new Date().toLocaleTimeString('he-IL'),
+    placeholder: false,
+    source: 'user-report',
+    verifiedAt: null,
+    expiresAt: Date.now() + POLICE_TTL_MS
+  };
+
+  persistAndAddCamera(camera);
+  showToast('משטרה דווחה! תפוג בעוד 5 שעות 🚔');
+}
+
+/**
+ * Report a mobile speed camera at the current GPS position.
+ * Alert text says "חשד למצלמת מהירות ניידת".
+ * Marker auto-expires after 24 hours (MOBILE_CAM_TTL_MS).
+ */
+function reportMobileCameraHere() {
+  if (!currentPos) {
+    showToast('ממתין לאות GPS...');
+    return;
+  }
+
+  const camera = {
+    id: Date.now(),
+    lat: currentPos.lat,
+    lng: currentPos.lng,
+    type: 'מצלמה ניידת',
+    description: 'חשד למצלמת מהירות ניידת - ' + new Date().toLocaleTimeString('he-IL'),
+    placeholder: false,
+    source: 'user-report',
+    verifiedAt: null,
+    expiresAt: Date.now() + MOBILE_CAM_TTL_MS
+  };
+
+  persistAndAddCamera(camera);
+  showToast('מצלמה ניידת דווחה! תפוג בעוד 24 שעות 🚗📷');
+}
+
+function persistAndAddCamera(camera) {
+  const reported = loadReportedFromStorage();
+  reported.push(camera);
+  saveReportedToStorage(reported);
+
+  allCameras.push(camera);
+  addCameraMarker(camera);
+}
+
+// ─── Export / Import ──────────────────────────────────────────────────────────
+
+function exportCameras() {
+  const reported = loadReportedFromStorage();
+  if (reported.length === 0) {
+    showToast('אין מצלמות מדווחות לייצוא');
+    return;
+  }
+
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const filename = `cameraai_export_${dateStr}.json`;
+  const json = JSON.stringify(reported, null, 2);
+
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+
+  showToast(`יוצא ${reported.length} מצלמות ✅`);
+}
+
+function importCameras(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const imported = JSON.parse(e.target.result);
+      if (!Array.isArray(imported)) throw new Error('Not an array');
+
+      const existing = loadReportedFromStorage();
+      const existingIds = new Set(existing.map(c => c.id));
+
+      // Merge — skip duplicates by id
+      let added = 0;
+      imported.forEach((cam) => {
+        if (!existingIds.has(cam.id)) {
+          existing.push(cam);
+          existingIds.add(cam.id);
+          added++;
+        }
+      });
+
+      saveReportedToStorage(existing);
+
+      // Reload all markers
+      markers.forEach(({ marker }) => map.removeLayer(marker));
+      markers.clear();
+      allCameras = [];
+      loadAllCameras();
+
+      showToast(`יובאו ${added} מצלמות חדשות 📥`);
+    } catch (err) {
+      showToast('שגיאה בקובץ ה-JSON');
+      console.error('[CameraAI] Import error:', err);
+    }
+  };
+  reader.readAsText(file);
+}
+
+// ─── Wake Lock ────────────────────────────────────────────────────────────────
+
+async function requestWakeLock() {
+  if (!('wakeLock' in navigator)) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => {
+      wakeLock = null;
+    });
+  } catch (err) {
+    console.warn('[CameraAI] Wake lock failed:', err);
+  }
+}
+
+function releaseWakeLock() {
+  if (wakeLock) {
+    wakeLock.release();
+    wakeLock = null;
+  }
+}
+
+// Re-acquire wake lock if the page becomes visible again and toggle is on
+document.addEventListener('visibilitychange', () => {
+  if (wakeLockEnabled && document.visibilityState === 'visible') {
+    requestWakeLock();
+  }
+});
+
+// ─── UI Bindings ──────────────────────────────────────────────────────────────
+
+function bindUI() {
+  // Hamburger → drawer
+  document.getElementById('btn-menu').addEventListener('click', openDrawer);
+  document.getElementById('btn-close-drawer').addEventListener('click', closeDrawer);
+  document.getElementById('drawer-overlay').addEventListener('click', closeDrawer);
+
+  // Center on me — re-enables auto-follow
+  document.getElementById('btn-center').addEventListener('click', async () => {
+    if (!currentPos) { showToast('ממתין לאות GPS...'); return; }
+    followUser = true;
+    map.flyTo([currentPos.lat, currentPos.lng], 16, { duration: 1 });
+  });
+
+  // Report camera (opens camera picker → verifyReportPhoto)
+  document.getElementById('btn-report').addEventListener('click', reportCameraHere);
+
+  // Report police presence
+  document.getElementById('btn-police').addEventListener('click', reportPoliceHere);
+
+  // Report mobile speed camera
+  document.getElementById('btn-mobile-cam').addEventListener('click', reportMobileCameraHere);
+
+  // Hidden photo input — fires after user takes/selects a photo
+  document.getElementById('report-photo-input').addEventListener('change', (e) => {
+    verifyReportPhoto(e.target.files[0]);
+    e.target.value = ''; // reset so the same photo can't be re-submitted by accident
+  });
+
+  // Alert overlay dismiss
+  document.getElementById('alert-dismiss').addEventListener('click', () => {
+    document.getElementById('alert-overlay').classList.remove('active');
+  });
+
+  // Wake lock toggle
+  document.getElementById('btn-wakelock').addEventListener('click', async () => {
+    wakeLockEnabled = !wakeLockEnabled;
+    const btn = document.getElementById('btn-wakelock');
+    if (wakeLockEnabled) {
+      await requestWakeLock();
+      btn.textContent = '☀️';
+      btn.title = 'כיבוי נעילת מסך';
+      showToast('נעילת מסך פעילה ☀️');
+    } else {
+      releaseWakeLock();
+      btn.textContent = '🌙';
+      btn.title = 'הפעלת נעילת מסך';
+      showToast('נעילת מסך כבויה 🌙');
+    }
+  });
+
+  // Voice preset selector
+  document.getElementById('voice-preset').addEventListener('change', (e) => {
+    settings.voicePreset = e.target.value;
+  });
+
+  // Alert distance slider
+  const slider = document.getElementById('alert-distance');
+  const sliderVal = document.getElementById('alert-distance-val');
+  slider.addEventListener('input', () => {
+    settings.alertDistance = parseInt(slider.value, 10);
+    sliderVal.textContent = `${slider.value}מ'`;
+  });
+
+  // Dynamic distance toggle
+  document.getElementById('dynamic-distance').addEventListener('change', (e) => {
+    settings.dynamicDistance = e.target.checked;
+  });
+
+  // Test voice button
+  document.getElementById('btn-voice-test').addEventListener('click', () => {
+    speakAlert(
+      { type: 'מצלמת מהירות', description: 'בדיקת קול' },
+      150
+    );
+  });
+
+  // Enable compass (iOS only needs this; non-iOS is automatic)
+  document.getElementById('btn-enable-compass').addEventListener('click', () => {
+    requestCompassPermission();
+  });
+
+  // Export
+  document.getElementById('btn-export').addEventListener('click', exportCameras);
+
+  // Import
+  document.getElementById('import-file').addEventListener('change', (e) => {
+    importCameras(e.target.files[0]);
+    e.target.value = ''; // reset input so same file can be re-imported
+  });
+
+  // PWA install prompt
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    const installBtn = document.getElementById('btn-install');
+    installBtn.classList.add('visible');
+  });
+
+  document.getElementById('btn-install').addEventListener('click', async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    const { outcome } = await deferredInstallPrompt.userChoice;
+    if (outcome === 'accepted') {
+      document.getElementById('btn-install').classList.remove('visible');
+      deferredInstallPrompt = null;
+      showToast('האפליקציה הותקנה ✅');
+    }
+  });
+}
+
+function openDrawer() {
+  document.getElementById('drawer').classList.add('open');
+  document.getElementById('drawer-overlay').classList.add('open');
+}
+
+function closeDrawer() {
+  document.getElementById('drawer').classList.remove('open');
+  document.getElementById('drawer-overlay').classList.remove('open');
+}
+
+// ─── Toast ────────────────────────────────────────────────────────────────────
+
+let toastTimer = null;
+
+function showToast(message, durationMs = 2800) {
+  const toast = document.getElementById('toast');
+  toast.textContent = message;
+  toast.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), durationMs);
+}
+
+// ─── Service Worker Registration ─────────────────────────────────────────────
+
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      console.log('[CameraAI] SW registered, scope:', reg.scope);
+    }).catch((err) => {
+      console.warn('[CameraAI] SW registration failed:', err);
+    });
+  }
+}
+
+// ─── Haversine Distance ───────────────────────────────────────────────────────
+
+/**
+ * Calculate the great-circle distance between two lat/lng points.
+ * Returns distance in metres.
+ */
+function haversineMetres(lat1, lng1, lat2, lng2) {
+  const R = 6_371_000; // Earth radius in metres
+  const toRad = (deg) => deg * (Math.PI / 180);
+
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+    Math.sin(dLng / 2) * Math.sin(dLng / 2);
+
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
 }
